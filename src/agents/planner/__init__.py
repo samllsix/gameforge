@@ -236,24 +236,26 @@ class PlannerAgent(BaseAgent):
                 "acceptance_criteria": module.get("acceptance_criteria", f"{module_name}编译通过且功能正常"),
             })
 
-        # 添加场景构建任务（如果有场景定义）
-        if scenes:
-            scene_task_deps = [f"task_{i+1:03d}" for i in range(len(code_modules))]
-            tasks.append({
-                "id": f"task_{len(code_modules)+1:03d}",
-                "name": "构建游戏场景",
-                "description": f"根据游戏设计模型构建 {scenes[0].get('scene_name', 'GameScene')} 场景",
-                "type": TaskType.SCENE.value,
-                "status": "pending",
-                "priority": 2,
-                "dependencies": scene_task_deps,
-                "assigned_agent": "scene_generator",
-                "output_files": ["scenes/scene_description.json"],
-                "target_game_objects": scenes[0].get("required_objects", []),
-                "required_components": [],
-                "related_system": "scene",
-                "acceptance_criteria": "场景描述JSON完整且与代码一致",
-            })
+        # 添加场景构建任务（M2-06：scene 任务归队图内分发后，每条计划都必须
+        # 带一个场景任务来驱动 scene_generator——此前仅在有 scenes 字段时创建，
+        # 图外并行时代无所谓，归队后缺了它场景就永远不生成）
+        scene_task_deps = [f"task_{i+1:03d}" for i in range(len(code_modules))]
+        scene_name = (scenes[0].get("scene_name", "GameScene") if scenes else "GameScene")
+        tasks.append({
+            "id": f"task_{len(code_modules)+1:03d}",
+            "name": "构建游戏场景",
+            "description": f"根据游戏设计模型构建 {scene_name} 场景",
+            "type": TaskType.SCENE.value,
+            "status": "pending",
+            "priority": 2,
+            "dependencies": scene_task_deps,
+            "assigned_agent": "scene_generator",
+            "output_files": ["scenes/scene_description.json"],
+            "target_game_objects": scenes[0].get("required_objects", []) if scenes else [],
+            "required_components": [],
+            "related_system": "scene",
+            "acceptance_criteria": "场景描述JSON完整且与代码一致",
+        })
 
         # 添加文档任务
         tasks.append({

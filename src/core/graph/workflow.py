@@ -366,11 +366,77 @@ class GameDevWorkflow:
             return await self._run_specialist_task(state, task, self.ui_generator, "ui")
         if task_type == TaskType.AUDIO.value:
             return await self._run_specialist_task(state, task, self.audio_generator, "audio")
+        if task_type == TaskType.SCENE.value:
+            # M2-06：scene 任务归队——场景生成走图内分发，不再图外并行
+            return await self._run_scene_task(state, task)
         try:
             pipeline_result = await self.code_generator.run_pipeline(state)
             return pipeline_result
         except Exception as e:
             return {"error_log": [f"Code generator pipeline failed: {e}"], "current_phase": "error"}
+
+    async def _run_scene_task(
+        self, state: GameDevState, task: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """M2-06：scene 任务归队——场景生成走图内分发。
+
+        与 ui/audio 的区别：scene_generator 的产物字段（scene_status /
+        scene_description / scene_path / scene_ir ...）由 _run_scene_generation
+        直接写进传入的 state dict，且事件（scene_start/complete/...）需要送达
+        SSE 流。图内节点没有 event_callback，因此：
+        - 事件先缓冲进返回值的 scene_events（state 通道，add reducer），
+          由 run_with_streaming 的 _replay_scene_events 在节点结束后回放
+          ——IR 落盘（_run_scene_generation 内同步完成）仍先于事件外发，
+          "落盘先于 scene_complete"契约不变；
+        - 场景字段显式放进返回值，经图通道合并（LangGraph 会静默丢弃
+          未声明通道的键，故 GameDevState 已补 scene_ir/scene_compile_errors/
+          scene_events 三个通道）。
+        """
+        buffered_events: List[Dict[str, Any]] = []
+
+        async def _buffer_cb(event_type, data):
+            buffered_events.append({"type": event_type, "data": data})
+
+        await self._run_scene_generation(state, _buffer_cb)
+
+        scene_status = state.get("scene_status")
+        task_plan = self._mark_task_completed(
+            state,
+            task,
+            status=TaskStatus.FAILED.value if scene_status == "error" else TaskStatus.COMPLETED.value,
+        )
+        self.log_action(
+            "scene_task_dispatched",
+            {"task_id": task.get("id"), "scene_status": scene_status},
+        )
+
+        increment: Dict[str, Any] = {
+            "task_plan": task_plan,
+            "current_phase": "code_generated",
+            "scene_events": buffered_events,
+        }
+        for key in (
+            "scene_status", "scene_description", "scene_path",
+            "scene_error", "scene_compile_errors", "scene_ir",
+        ):
+            if key in state:
+                increment[key] = state[key]
+        # _run_scene_generation 把场景描述写进了（快照的）code_generated，
+        # 这里显式回传该 delta，让图通道合并下游校验/导出依赖的文件
+        scene_json = (state.get("code_generated") or {}).get("scenes/scene_description.json")
+        if scene_json:
+            increment["code_generated"] = {"scenes/scene_description.json": scene_json}
+        return increment
+
+    async def _replay_scene_events(self, buffered: List[Dict[str, Any]], event_callback) -> None:
+        """把图内 scene 任务缓冲的事件转成 SSE 事件（保持原有顺序与载荷）。"""
+        for event in buffered or []:
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get("type")
+            if not event_type:
+                continue
+            await event_callback(event_type, event.get("data") or {})
 
     async def _run_specialist_task(
         self,
@@ -1354,18 +1420,23 @@ class GameDevWorkflow:
         }
 
     async def _post_process(self, state: GameDevState, scene_task, event_callback=None):
-        """后处理：等待场景、校验、生成产物、保存记忆"""
-        # 等待场景生成完成
-        try:
-            await asyncio.wait_for(scene_task, timeout=60)
-        except TimeoutError:
-            state["scene_status"] = "error"
-            state["scene_error"] = "Scene generation timed out"
-            state.setdefault("warnings", []).append("场景生成超时")
-        except Exception as e:
-            state["scene_status"] = "error"
-            state["scene_error"] = str(e)
-            state.setdefault("warnings", []).append(f"场景生成失败: {e}")
+        """后处理：校验、生成产物、保存记忆
+
+        M2-06：scene 任务归队图内分发后不再有图外并行场景任务，scene_task
+        参数保留兼容（None 表示无需等待）。
+        """
+        # 等待场景生成完成（图外并行时代的遗留路径；归队后传 None）
+        if scene_task is not None:
+            try:
+                await asyncio.wait_for(scene_task, timeout=60)
+            except TimeoutError:
+                state["scene_status"] = "error"
+                state["scene_error"] = "Scene generation timed out"
+                state.setdefault("warnings", []).append("场景生成超时")
+            except Exception as e:
+                state["scene_status"] = "error"
+                state["scene_error"] = str(e)
+                state.setdefault("warnings", []).append(f"场景生成失败: {e}")
 
         self._sanitize_scene_scripts(state)
 
@@ -1473,8 +1544,8 @@ class GameDevWorkflow:
         _start = _time.time()
         set_active_workflows(1)
         try:
-            scene_task = asyncio.create_task(asyncio.sleep(0))
-            await self._post_process(state, scene_task, cb)
+            # M2-06：配方路径没有图任务，场景字段来自配方本身
+            await self._post_process(state, None, cb)
             # Scene IR 落盘：配方命中时不跑场景生成，IR 必须随配方复用并补写磁盘，
             # 否则预览端点读不到 IR 而回退到通用 platformer 主题（品类错配），
             # eval 的 project_completeness 也拿不到 has_scene_ir。
@@ -1611,33 +1682,15 @@ class GameDevWorkflow:
         project_name = state.get("project_context", {}).get("project_name", "default")
         self.memory.project_memory.load(project_name)
 
-        # 场景生成与主图并行
-        async def _noop_callback(event_type, data):
-            pass
-
-        scene_task = asyncio.create_task(
-            self._run_scene_generation(state, _noop_callback)
-        )
-
         max_iterations = self.config.get("agents", {}).get("orchestrator", {}).get("max_iterations", 10)
         recursion_limit = max(max_iterations * 12, 100)
         _success = True
 
         try:
-            result = await self.graph.ainvoke(state, config={"recursion_limit": recursion_limit})
-            # 场景生成任务在 LangGraph 之外并行运行，写入的是 ainvoke 前的初始 dict，
-            # 而 ainvoke 返回的是通道快照；把场景字段同步回来（与 run_with_streaming 一致），
-            # 否则批处理模式下 scene_description/scene_status 丢失、场景被重复构建。
-            for _key in (
-                "scene_status", "scene_description", "scene_path",
-                "scene_error", "scene_compile_errors",
-                # scene_ir：场景任务在 LangGraph 之外写，必须和图内快照合并，
-                # 否则配方沉淀拿不到它（预览端会回退到通用主题）
-                "scene_ir",
-            ):
-                if _key in state:
-                    result[_key] = state[_key]
-            state = result
+            # M2-06：scene 任务已归队图内分发（planner 总建 scene 任务，
+            # orchestrator 派活给 _code_generator_node 的 SCENE 分支），
+            # 不再需要图外 create_task 并行跑场景 + 事后合并字段的 hack
+            state = await self.graph.ainvoke(state, config={"recursion_limit": recursion_limit})
 
             for task in state.get("task_plan", []):
                 if task.get("status") == TaskStatus.COMPLETED.value:
@@ -1652,8 +1705,6 @@ class GameDevWorkflow:
 
         except Exception:
             _success = False
-            # 主图已失败，取消仍在后台运行的场景生成任务，避免任务泄漏
-            scene_task.cancel()
             if sandbox_task and self.sandbox_enabled and self.sandbox_auto_rollback:
                 try:
                     self.sandbox.rollback(sandbox_task)
@@ -1664,7 +1715,7 @@ class GameDevWorkflow:
             record_workflow_run(_success, _time.time() - _start)
             set_active_workflows(0)
 
-        await self._post_process(state, scene_task)
+        await self._post_process(state, None)
 
         # Godot 一键构建 pipeline
         if state.get("scene_status") in (None, "pending", "skipped"):
@@ -1729,10 +1780,6 @@ class GameDevWorkflow:
 
         project_name = state.get("project_context", {}).get("project_name", "default")
         self.memory.project_memory.load(project_name)
-
-        scene_task = asyncio.create_task(
-            self._run_scene_generation(state, event_callback)
-        )
 
         max_iterations = self.config.get("agents", {}).get("orchestrator", {}).get("max_iterations", 10)
         recursion_limit = max(max_iterations * 12, 100)
@@ -1800,19 +1847,14 @@ class GameDevWorkflow:
                         if review:
                             await event_callback("review_result", review)
 
+                        # M2-06：图内 scene 任务缓冲的场景事件在此回放
+                        # （IR 已在节点内落盘，回放保证"落盘先于 scene_complete"）
+                        scene_events = output.get("scene_events")
+                        if scene_events:
+                            await self._replay_scene_events(scene_events, event_callback)
+
+            # M2-06：scene 字段已由图内 scene 任务经通道回传，无需再合并
             if final_state is not None:
-                # 场景生成任务在 LangGraph 之外并行运行，其写入的字段不在 final_state 中。
-                # 注意 final_state 含初始值（scene_status="pending"/scene_description=None），
-                # 故不能以 "键不存在" 作为合并条件，否则 scene_description 永远合并不进来，
-                # 末尾 _try_godot_pipeline 拿不到 scene_description，无法构建 .tscn。
-                # 图内节点不写 scene_* 字段，这里用场景任务的写入值覆盖是安全的。
-                for _key in (
-                    "scene_status", "scene_description", "scene_path",
-                    "scene_error", "scene_compile_errors",
-                    "scene_ir",
-                ):
-                    if _key in state:
-                        final_state[_key] = state[_key]
                 state = final_state
 
         except Exception as e:
@@ -1835,7 +1877,8 @@ class GameDevWorkflow:
         record_workflow_run(_success, _time.time() - _start)
         set_active_workflows(0)
 
-        await self._post_process(state, scene_task, event_callback)
+        # M2-06：scene 任务已归队图内分发，不再有图外场景任务可等待
+        await self._post_process(state, None, event_callback)
 
         # Godot 一键构建 pipeline
         if state.get("scene_status") in (None, "pending", "skipped"):

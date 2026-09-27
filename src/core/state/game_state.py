@@ -182,6 +182,15 @@ class GameDevState(TypedDict):
     scene_description: Optional[Dict[str, Any]]
     scene_status: str
     scene_error: Optional[str]
+    # M2-06（期二·项4）：scene 任务归队图内分发后，以下字段经图通道回传
+    # （此前由图外并行任务写外层 dict 再合并回来——LangGraph 会静默丢弃
+    # 未声明通道的返回键，scene_ir 丢失会直接打断预览与配方沉淀）
+    scene_ir: Optional[Dict[str, Any]]
+    scene_compile_errors: Annotated[List[str], add]
+    #: 图内 scene 任务缓冲的场景事件（scene_start/complete/skipped/error），
+    #: 由 run_with_streaming 的回放helper 转成 SSE 事件——IR 落盘先于回放，
+    #: 保持"落盘先于 scene_complete"契约
+    scene_events: Annotated[List[Dict[str, Any]], add]
 
     # Game Design Model — 游戏整体设计模型
     game_design_model: Optional[Dict[str, Any]]

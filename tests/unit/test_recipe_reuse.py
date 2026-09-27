@@ -339,26 +339,31 @@ def test_apply_recipe_restores_scene_ir(tmp_path):
     assert legacy_state["scene_ir"] is None
 
 
-def test_workflow_merges_scene_ir_from_parallel_scene_task():
-    """契约：scene_ir 必须出现在 run / run_with_streaming 的图外→图内合并名单里。
+def test_scene_ir_flows_through_graph_channel():
+    """M2-06 新契约：scene_ir 是 GameDevState 的声明通道，由图内 scene 任务
+    回传，不再依赖 run / run_with_streaming 的"图外→图内"合并名单。
 
-    场景生成跑在 LangGraph 之外（写的是 ainvoke 前的原始 dict），而图返回的是
-    通道快照；不把 scene_ir 并进快照，_bake_if_verified 就存不到配方里，
-    表现为"首次运行能落盘、第二次命中配方反而没有 IR"。
-    这里直接对着源码断言键名，任何一次删改都会立刻暴露。
+    历史 bug：场景生成跑在 LangGraph 之外（写 ainvoke 前的原始 dict），
+    图返回的是通道快照；不把 scene_ir 并进快照，_bake_if_verified 就存不到
+    配方里，表现为"首次运行能落盘、第二次命中配方反而没有 IR"。
+    归队后根因消除——这里锁死两点防止回退：
+    1. scene_ir 是声明通道（图快照自带该字段，无需任何合并）
+    2. workflow 源码里不再有图外 create_task(_run_scene_generation)
     """
     import inspect
 
     from src.core.graph import workflow as wf_mod
+    from src.core.state.game_state import GameDevState
 
-    src = inspect.getsource(wf_mod)
-    # 两处合并点（run 与 run_with_streaming）都必须在名单里
-    occurrences = [
-        line.strip()
-        for line in src.splitlines()
-        if line.strip() == '"scene_ir",'
-    ]
-    assert len(occurrences) >= 2, (
-        "scene_ir 未出现在 scene_* 合并名单中（run / run_with_streaming 各一处），"
-        "配方沉淀会拿不到 IR"
+    # 1) 声明通道：TypedDict 的 __annotations__ 含 scene_ir
+    assert "scene_ir" in GameDevState.__annotations__, (
+        "scene_ir 必须是 GameDevState 通道，否则 LangGraph 会静默丢弃该字段"
     )
+
+    # 2) 图外并行路径已退役
+    src = inspect.getsource(wf_mod)
+    assert "create_task(\n            self._run_scene_generation" not in src, (
+        "scene 生成不得再跑图外并行（双份真相源 + 合并 hack 的根因）"
+    )
+    # scene 任务走图内分发
+    assert "_run_scene_task" in src and "TaskType.SCENE.value" in src
