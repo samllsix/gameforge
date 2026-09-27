@@ -229,17 +229,12 @@ def _generate_audio(prompt: str, seconds: float, kind: str = "bgm") -> Optional[
 
 
 def _write_wav(filepath: str, audio: Any, sr: int) -> None:
-    """写 16-bit PCM wav。"""
-    import numpy as np
-    import wave
+    """写 16-bit PCM wav（编码规则与 sfx_forge.encode_wav_bytes 单一出口）。"""
+    from . import sfx_forge
 
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    samples = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
-    with wave.open(filepath, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(samples.tobytes())
+    with open(filepath, "wb") as f:
+        f.write(sfx_forge.encode_wav_bytes(audio, sr))
 
 
 # ─── 跨项目 BGM 库（核心提速：每个 genre 只推理一次）──

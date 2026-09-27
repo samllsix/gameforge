@@ -98,6 +98,68 @@ def _render_bgm() -> Any:
     return (np.clip(buf, -1, 1) * 32767).astype("<i2")
 
 
+# ─── 字节级合成出口（本地音频模型用） ────────────────────
+# write_sfx 面向"整个项目落盘"；音频模型层（src/models/audio_model.py）
+# 需要"单条资产 → wav 字节"，这里提供同一套合成参数的字节版出口，
+# 避免两处各写一份 wave 编码。
+
+#: prompt 关键词 → 预设音效名（本地 SFX 模型按描述匹配音色）
+_SFX_KEYWORDS = [
+    ("jump", "jump"), ("leap", "jump"), ("hop", "jump"),
+    ("coin", "coin"), ("pickup", "coin"), ("collect", "coin"), ("gem", "coin"),
+    ("death", "death"), ("die", "death"), ("lose", "death"), ("gameover", "death"),
+    ("click", "click"), ("button", "click"), ("ui", "click"), ("tap", "click"),
+]
+
+
+def encode_wav_bytes(samples: Any, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """numpy 样本 → 16-bit PCM wav 字节（单声道）。
+
+    接受 int16（程序化合成出口）或 float（MusicGen 推理出口，[-1,1]），
+    统一归一化到 int16——与 audio_engine._write_wav 的编码规则一致，
+    两处共用本函数，避免"字节版/文件版"各写一套转换。
+    """
+    import io
+    import wave
+
+    import numpy as np
+
+    arr = np.asarray(samples)
+    if arr.dtype != np.int16:
+        arr = (np.clip(arr.astype(np.float32), -1.0, 1.0) * 32767).astype("<i2")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(arr.tobytes())
+    return buf.getvalue()
+
+
+def synth_bgm_bytes() -> bytes:
+    """程序化芯片 BGM 的 wav 字节（零依赖保底）。"""
+    return encode_wav_bytes(_render_bgm())
+
+
+def synth_sfx_bytes(prompt: str, duration: float = 0.0) -> bytes:
+    """按 prompt 描述合成单条音效的 wav 字节。
+
+    已知描述（跳跃/吃币/死亡/点击）匹配对应音色；未知描述回退为
+    短 tick——宁可给出可听的占位音，也不静默失败（调用方按字节数
+    判断成败，空字节会被当成生成失败）。
+    """
+    text = (prompt or "").lower()
+    name = "click"
+    for keyword, preset in _SFX_KEYWORDS:
+        if keyword in text:
+            name = preset
+            break
+    spec = dict(_SFX_SPEC[name])
+    if duration and duration > 0:
+        spec["duration"] = duration
+    return encode_wav_bytes(_render(spec))
+
+
 def write_sfx(project_path: str, force: bool = False) -> Dict[str, str]:
     """把全部音效与 BGM 写入 <project>/assets/sfx/*.wav，返回 {name: 相对路径}。"""
     out_dir = os.path.join(project_path, "assets", "sfx")
