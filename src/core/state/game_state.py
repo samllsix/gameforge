@@ -60,8 +60,9 @@ class TaskType(str, Enum):
 class AgentType(str, Enum):
     """Agent类型枚举
 
-    精简为 6 个核心 Agent，其余能力（review/refactor/test/debug/final_check）
-    由 CodeGeneratorAgent 内部 Pipeline Phase 承担。
+    M2-03 接生（期二·项3）：review/refactor/test/final_check/fix 五个角色
+    从 CodeGeneratorAgent 内部折叠方法独立成 Agent，恢复 README 描述的
+    团队形态（config.yaml 的 llm.models 段早已为它们预留）。
     """
 
     ORCHESTRATOR = "orchestrator"
@@ -70,6 +71,11 @@ class AgentType(str, Enum):
     CODE_GENERATOR = "code_generator"
     SCENE_GENERATOR = "scene_generator"
     REQUIREMENT_ANALYZER = "requirement_analyzer"
+    CODE_REVIEWER = "code_reviewer"
+    REFACTOR = "refactor"
+    TEST_GENERATOR = "test_generator"
+    DEBUGGER = "debugger"
+    MAIN_REVIEWER = "main_reviewer"
 
 
 class Task(BaseModel):

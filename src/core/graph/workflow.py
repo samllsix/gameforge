@@ -19,6 +19,7 @@ from langgraph.graph import END, StateGraph
 
 from src.agents.audio_generator import AudioGeneratorAgent
 from src.agents.code_generator import CodeGeneratorAgent
+from src.agents.debugger import DebuggerAgent
 from src.agents.game_designer import GameDesignerAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.planner import PlannerAgent
@@ -58,6 +59,10 @@ class GameDevWorkflow:
         # 从未进过任务清单。两 Agent 均为 GDM 驱动、execute(state) 入口。
         self.ui_generator = UIGeneratorAgent(config=config)
         self.audio_generator = AudioGeneratorAgent(config=config)
+        # M2-03/M2-04：修复角色独立成 DebuggerAgent，workflow 不再直接调
+        # code_generator.fix_code()——所有错误（gd_guard/compile/runtime_smoke/
+        # playtest）统一走 debugger.submit_feedback(state, error_log, source=...)
+        self.debugger = DebuggerAgent(config=config)
 
         # 记忆系统 — 让 Agent 有上下文记忆
         self.memory = MemoryManager()
@@ -153,7 +158,9 @@ class GameDevWorkflow:
                         for f in findings
                     ]
                     try:
-                        fix_result = await self.code_generator.fix_code(state, error_lines)
+                        fix_result = await self.debugger.submit_feedback(
+                            state, error_lines, source="gd_guard"
+                        )
                         new_code = fix_result.get("code_generated") or {}
                         for rel_path, content in new_code.items():
                             if not rel_path.endswith(".gd"):
@@ -825,7 +832,9 @@ class GameDevWorkflow:
                     error_log.append(str(err))
 
             state["error_log"] = error_log
-            debug_result = await self.code_generator.fix_code(state, error_log)
+            debug_result = await self.debugger.submit_feedback(
+                state, error_log, source="compile"
+            )
             state.update(debug_result)
 
             updated_files = state.get("code_generated", {})
@@ -912,9 +921,11 @@ class GameDevWorkflow:
                 break
             state["error_log"] = error_log
             state.setdefault("warnings", []).append(
-                f"运行时冒烟失败（第{attempt + 1}次），进入 code_generator 修复"
+                f"运行时冒烟失败（第{attempt + 1}次），进入 debugger 修复"
             )
-            debug_result = await self.code_generator.fix_code(state, error_log)
+            debug_result = await self.debugger.submit_feedback(
+                state, error_log, source="runtime_smoke"
+            )
             state.update(debug_result)
             # 重新落盘 debugger 修改的脚本
             try:
@@ -1029,10 +1040,12 @@ class GameDevWorkflow:
             if not findings:
                 break
             state.setdefault("warnings", []).append(
-                f"playtest 未通过（第{attempt}次），进入 code_generator 修复"
+                f"playtest 未通过（第{attempt}次），进入 debugger 修复"
             )
             state["error_log"] = [f"playtest: {f}" for f in findings[:5]]
-            fix_result = await self.code_generator.fix_code(state, state["error_log"])
+            fix_result = await self.debugger.submit_feedback(
+                state, state["error_log"], source="playtest"
+            )
             state.update(fix_result)
             # 重新落盘修复后的脚本（与 runtime smoke 修复路径一致）
             try:

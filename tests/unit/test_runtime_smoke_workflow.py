@@ -23,7 +23,9 @@ def _make_workflow():
     wf.config = config
     wf.memory = MagicMock()
     wf.code_generator = MagicMock()
-    wf.code_generator.fix_code = AsyncMock(return_value={})
+    # M2-04：修复统一走 DebuggerAgent.submit_feedback，带 source 标签
+    wf.debugger = MagicMock()
+    wf.debugger.submit_feedback = AsyncMock(return_value={})
     return wf
 
 
@@ -66,7 +68,7 @@ async def test_runtime_smoke_passes_when_godot_unavailable():
 
 
 async def test_runtime_smoke_triggers_fix_on_failure():
-    """冒烟失败 → 调用 code_generator.fix_code，max_fix_attempts 之后才放弃"""
+    """冒烟失败 → 调用 debugger.submit_feedback，max_fix_attempts 之后才放弃"""
     wf = _make_workflow()
     state: Dict[str, Any] = {
         "scene_path": "res://scenes/Broken.tscn",
@@ -104,12 +106,15 @@ async def test_runtime_smoke_triggers_fix_on_failure():
     rsr = [e for e in events if e["type"] == "runtime_smoke_result"]
     assert len(rsr) == 2
     assert all(e["data"]["runnable"] is False for e in rsr)
-    # code_generator.fix_code 被调用
-    assert wf.code_generator.fix_code.call_count == 1
+    # debugger.submit_feedback 被调用，且带 runtime_smoke 来源标签
+    assert wf.debugger.submit_feedback.call_count == 1
+    call = wf.debugger.submit_feedback.call_args
+    assert call.kwargs.get("source") == "runtime_smoke"
+    assert call.args[1], "error_log 不应为空"
 
 
 async def test_runtime_smoke_succeeds_first_try():
-    """冒烟一次过 → 不调 fix_code，runnable=True"""
+    """冒烟一次过 → 不调 submit_feedback，runnable=True"""
     wf = _make_workflow()
     state: Dict[str, Any] = {
         "scene_path": "res://scenes/Good.tscn",
@@ -138,5 +143,5 @@ async def test_runtime_smoke_succeeds_first_try():
 
     assert summary["runnable"] is True
     assert summary["runtime_smoke_attempts"] == 1
-    assert wf.code_generator.fix_code.call_count == 0
+    assert wf.debugger.submit_feedback.call_count == 0
     assert summary["runtime_smoke_errors"] == []
