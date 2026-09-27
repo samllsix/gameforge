@@ -216,6 +216,9 @@ class PlannerAgent(BaseAgent):
             task_type = TaskType.CODE.value
             if any(entity_roles.get(obj) == "ui" for obj in target_objects):
                 task_type = TaskType.UI.value
+            # ui 任务的执行者是 ui_generator（M2-02 接线前错标 code_generator，
+            # 任务分派时落进占位分支假装完成）
+            assigned_agent = "ui_generator" if task_type == TaskType.UI.value else "code_generator"
 
             tasks.append({
                 "id": f"task_{i+1:03d}",
@@ -225,7 +228,7 @@ class PlannerAgent(BaseAgent):
                 "status": "pending",
                 "priority": 1 if module.get("priority") == "high" else (3 if module.get("priority") == "low" else 2),
                 "dependencies": dep_ids,
-                "assigned_agent": "code_generator",
+                "assigned_agent": assigned_agent,
                 "output_files": module.get("output_files", [f"scripts/{module_name}.gd"]),
                 "target_game_objects": target_objects,
                 "required_components": module.get("required_components", []),
@@ -269,7 +272,40 @@ class PlannerAgent(BaseAgent):
             "acceptance_criteria": "文档包含游戏说明、文件列表和配置建议",
         })
 
+        # 添加音频任务（M2-02/M4-02 接线：GDM 含音频需求时，音频资产由
+        # audio_generator 生成。此前 planner 从不创建 audio 任务，音频
+        # 需求只存在于 GDM 里、没有任何任务驱动它落地）
+        audio_count = self._count_audio_requirements(gdm)
+        if audio_count > 0:
+            tasks.append({
+                "id": f"task_{len(code_modules)+3:03d}",
+                "name": "生成游戏音频",
+                "description": f"根据游戏设计模型生成 {audio_count} 个音频资产（对话/音效/BGM/环境音）",
+                "type": TaskType.AUDIO.value,
+                "status": "pending",
+                "priority": 3,
+                "dependencies": [],
+                "assigned_agent": "audio_generator",
+                "output_files": ["res://assets/audio/"],
+                "target_game_objects": [],
+                "required_components": [],
+                "related_system": "audio",
+                "acceptance_criteria": "音频资产与 .import 配置齐全，UI/场景引用有效",
+            })
+
         return tasks
+
+    @staticmethod
+    def _count_audio_requirements(gdm: Dict[str, Any]) -> int:
+        """统计 GDM 中的音频需求条数（字段与 audio_generator 抽取规则对齐）。"""
+        count = 0
+        for key in ("dialogues", "dialogue", "sfx", "bgm", "music", "ambient"):
+            value = gdm.get(key)
+            if isinstance(value, dict):
+                count += len(value)
+            elif isinstance(value, list):
+                count += len(value)
+        return count
 
     def _module_index(self, modules: List[Dict], module_name: str) -> int:
         """查找模块在列表中的索引"""

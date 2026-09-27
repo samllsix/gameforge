@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ...core.gdm import as_item
+from ...core import paths
 from ...core.state.game_state import AgentType, GameDevState
 from ...utils.logger import get_logger
 from ..base import BaseAgent
@@ -199,7 +200,9 @@ class UIGeneratorAgent(BaseAgent):
             }
 
         except Exception as e:  # noqa: BLE001
-            logger.error(f"UI 生成失败: {e}", exc_info=True)
+            # 注意：GameForgeLogger.error() 只接 message——带 exc_info 会让
+            # 异常处理路径自己抛 TypeError（audio_generator 同款，已修）。
+            logger.error(f"UI 生成失败: {e}")
             return {
                 "error_log": [f"UIGenerator error: {str(e)}"],
                 "ui_scenes": {},
@@ -678,9 +681,19 @@ class UIGeneratorAgent(BaseAgent):
     async def _write_ui_files(
         self, ui_scenes: List[Dict[str, Any]], state: GameDevState
     ) -> None:
-        """写入 .tscn 与 .gd 到项目目录。"""
-        project_context = state.get("project_context") or {}
-        project_root = Path(project_context.get("project_root", "."))
+        """写入 .tscn 与 .gd 到项目目录。
+
+        M6-01 同类收口（期二·项2 接线前提）：落盘根走
+        ``paths.resolve_write_root``——显式绝对 project_root > sandbox
+        任务工作区 > projects/<pid>/；解析不出直接抛错。曾经的
+        ``Path(ctx.get("project_root", "."))`` 在未配置时把产物写进
+        进程 CWD（仓库根），覆盖已跟踪源码。
+        """
+        project_root = paths.resolve_write_root(state)
+        if project_root is None:
+            raise ValueError(
+                "无法确定 UI 产物落盘目录：state 中无 project_root / sandbox task / project_id"
+            )
 
         for scene in ui_scenes:
             tscn_path = self._resolve_path(project_root, scene["file_path"])

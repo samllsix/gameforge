@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ...core.gdm import as_item, as_item_list
+from ...core import paths
 from ...core.state.game_state import AgentType, GameDevState
 from ...models.audio_model import (
     DEFAULT_AMBIENT_SECONDS,
@@ -158,7 +159,9 @@ class AudioGeneratorAgent(BaseAgent):
             }
 
         except Exception as e:  # noqa: BLE001
-            logger.error(f"音频生成失败: {e}", exc_info=True)
+            # 注意：GameForgeLogger.error() 只接 message——带 exc_info 会让
+            # 异常处理路径自己抛 TypeError（本测试的失败即由此暴露）。
+            logger.error(f"音频生成失败: {e}")
             return {
                 "error_log": [f"AudioGenerator error: {str(e)}"],
                 "audio_assets": {},
@@ -343,9 +346,19 @@ class AudioGeneratorAgent(BaseAgent):
     async def _write_audio_files(
         self, audio_assets: List[AudioAsset], state: GameDevState
     ) -> None:
-        """写入音频文件到项目目录，并生成 Godot .import 配置。"""
-        project_context = state.get("project_context", {})
-        project_root = Path(project_context.get("project_root", "."))
+        """写入音频文件到项目目录，并生成 Godot .import 配置。
+
+        M6-01 同类收口（期二·项2 接线前提）：落盘根走
+        ``paths.resolve_write_root``——显式绝对 project_root > sandbox
+        任务工作区 > projects/<pid>/；解析不出直接抛错。曾经的
+        ``Path(ctx.get("project_root", "."))`` 在未配置时把产物写进
+        进程 CWD（仓库根），覆盖已跟踪源码。
+        """
+        project_root = paths.resolve_write_root(state)
+        if project_root is None:
+            raise ValueError(
+                "无法确定音频产物落盘目录：state 中无 project_root / sandbox task / project_id"
+            )
 
         for asset in audio_assets:
             # 转换 res:// 路径为实际路径

@@ -698,3 +698,74 @@ def test_build_menu_scene_helper_produces_usable_output():
 ])
 def test_infer_menu_action_mapping(label, action):
     assert UIGeneratorAgent.infer_menu_action(label)["action"] == action
+
+
+# ─── 落盘收口：M6-01 同类（期二·项2接线的前提） ────────────
+
+_UI_GDM = {
+    "menus": [{
+        "name": "main_menu",
+        "layout": {"title": "My Game", "background": [0.1, 0.1, 0.1, 1.0]},
+        "elements": [{"type": "Button", "name": "StartButton", "properties": {"text": "Start"}}],
+    }],
+}
+
+
+def test_execute_refuses_cwd_fallback_when_root_unresolvable(tmp_path, monkeypatch):
+    """无 project_root/sandbox/project_id 时必须报错，禁止写进程 CWD。
+
+    历史坑：project_root 缺省 "." 时 UI 产物写进仓库根 scenes/ui/，
+    覆盖已跟踪源码（与 scene_generator 的 M6-01 同款事故）。
+    """
+    from pathlib import Path
+
+    from src.core import paths
+
+    monkeypatch.setattr(paths, "PROJECTS_ROOT", tmp_path / "projects")
+    agent = UIGeneratorAgent(config={})
+    state = {"project_context": {}, "game_design_model": _UI_GDM}
+
+    result = asyncio.run(agent.execute(state))
+
+    assert result["ui_scenes"] == {}
+    assert result.get("error_log"), "解析不出落盘目录必须报错"
+    # 仓库根的 scenes/ 与 scripts/ui/（ui_manager.gd）都是已跟踪文件——
+    # 旧代码缺省 "." 会把生成的 .tscn/.gd 混进去，本测试防的就是这个
+    assert not (Path.cwd() / "scenes" / "ui" / "MainMenu.tscn").exists()
+    assert not (Path.cwd() / "scripts" / "ui" / "main_menu.gd").exists(), "不得写进程工作目录"
+
+
+def test_execute_writes_into_sandbox_task_dir(tmp_path):
+    """沙箱任务工作区优先：UI 产物落 task_dir，供预览端点按 task_id 读取。"""
+    task_dir = tmp_path / "sandbox_task"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    agent = UIGeneratorAgent(config={})
+    state = {
+        "sandbox": {"task": {"task_dir": str(task_dir)}},
+        "project_context": {"requirements": "2D打砖块", "engine": "godot"},
+        "game_design_model": _UI_GDM,
+    }
+
+    result = asyncio.run(agent.execute(state))
+
+    assert result["ui_scenes"] and not result.get("error_log")
+    assert (task_dir / "scenes" / "ui" / "MainMenu.tscn").is_file()
+
+
+def test_execute_writes_into_paths_contract(tmp_path, monkeypatch):
+    """无沙箱时落 projects/<pid>/scenes/ui/（paths 单一事实源）。"""
+    from src.core import paths
+
+    monkeypatch.setattr(paths, "PROJECTS_ROOT", tmp_path / "projects")
+    agent = UIGeneratorAgent(config={})
+    state = {
+        "preview_project_id": "ui_wiring_test",
+        "project_context": {"requirements": "2D打砖块", "engine": "godot"},
+        "game_design_model": _UI_GDM,
+    }
+
+    result = asyncio.run(agent.execute(state))
+
+    assert result["ui_scenes"] and not result.get("error_log")
+    expected = tmp_path / "projects" / "ui_wiring_test" / "scenes" / "ui" / "MainMenu.tscn"
+    assert expected.is_file()

@@ -117,6 +117,37 @@ def resolve_project_id(state: Dict[str, Any]) -> str:
 # ── 生成项目 ─────────────────────────────────────────────────────────────────
 
 
+def resolve_write_root(state: Dict[str, Any]) -> Optional[Path]:
+    """专家 Agent 产物的落盘根目录（ui/audio 等共用，M6-01 同类收口）。
+
+    优先级：
+    1. ``project_context.project_root``（**仅绝对路径**——测试与特殊部署
+       显式指定；相对路径如 ``"."`` 指向仓库根，一律不信任）
+    2. ``state["sandbox"]["task"]["task_dir"]``（沙箱任务工作区）
+    3. ``ensure_project_dir(resolve_project_id(state))``（projects/<pid>/）
+
+    解析不出时返回 None，调用方必须走错误分支——**不得回落到
+    ``os.getcwd()``**：ui_generator / audio_generator 曾经的
+    ``Path(ctx.get("project_root", "."))`` 在未配置时把生成物写进
+    仓库根，覆盖已跟踪源码（M6-01 同款事故）。
+    """
+    ctx = state.get("project_context", {}) or {}
+    root = ctx.get("project_root")
+    if root:
+        candidate = Path(root)
+        if candidate.is_absolute():
+            return candidate
+
+    task = (state.get("sandbox") or {}).get("task")
+    if task and task.get("task_dir"):
+        return Path(task["task_dir"])
+
+    project_id = resolve_project_id(state)
+    if project_id:
+        return ensure_project_dir(project_id)
+    return None
+
+
 def project_dir(project_id: str) -> Path:
     """生成游戏项目的目录（不创建）。"""
     validate_id(project_id, kind="project_id")

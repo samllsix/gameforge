@@ -17,12 +17,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from langgraph.graph import END, StateGraph
 
+from src.agents.audio_generator import AudioGeneratorAgent
 from src.agents.code_generator import CodeGeneratorAgent
 from src.agents.game_designer import GameDesignerAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.planner import PlannerAgent
 from src.agents.requirement_analyzer import RequirementAnalyzerAgent
 from src.agents.scene_generator import SceneGeneratorAgent
+from src.agents.ui_generator import UIGeneratorAgent
 from src.core import paths
 from src.core.memory import MemoryManager
 from src.core.recipes import RecipeStore
@@ -51,6 +53,11 @@ class GameDevWorkflow:
         self.code_generator = CodeGeneratorAgent(config)
         self.scene_generator = SceneGeneratorAgent(config)
         self.requirement_analyzer = RequirementAnalyzerAgent(config)
+        # M2-02/M4-02：UI/音频专家接线。两者此前零调用方——UI 任务落进
+        # code_generator 的占位分支（docs/<id>.md 假装完成），音频任务甚至
+        # 从未进过任务清单。两 Agent 均为 GDM 驱动、execute(state) 入口。
+        self.ui_generator = UIGeneratorAgent(config=config)
+        self.audio_generator = AudioGeneratorAgent(config=config)
 
         # 记忆系统 — 让 Agent 有上下文记忆
         self.memory = MemoryManager()
@@ -339,12 +346,85 @@ class GameDevWorkflow:
 
         内部由 CodeGeneratorAgent.run_pipeline() 协调各 Phase，
         只返回一个汇总结果，code_generated 的合并由 reducer 自动完成。
+
+        M2-02/M4-02：ui/audio 任务先按类型分派给对应专家 Agent
+        （UIGeneratorAgent / AudioGeneratorAgent），产出真实产物后才标记
+        完成。此前这两类任务落到 code_generator 的非代码占位分支——
+        返回一份 docs/<id>.md 把任务标记完成，任务清单显示"完成"，
+        实际什么都没生成（"假装完成"）。
         """
+        task = self._current_task(state)
+        task_type = (task or {}).get("type", TaskType.CODE.value)
+        if task_type == TaskType.UI.value:
+            return await self._run_specialist_task(state, task, self.ui_generator, "ui")
+        if task_type == TaskType.AUDIO.value:
+            return await self._run_specialist_task(state, task, self.audio_generator, "audio")
         try:
             pipeline_result = await self.code_generator.run_pipeline(state)
             return pipeline_result
         except Exception as e:
             return {"error_log": [f"Code generator pipeline failed: {e}"], "current_phase": "error"}
+
+    async def _run_specialist_task(
+        self,
+        state: GameDevState,
+        task: Dict[str, Any],
+        agent: Any,
+        label: str,
+    ) -> Dict[str, Any]:
+        """把 ui/audio 任务派给专家 Agent，产物入 state 后标记任务完成。
+
+        失败语义（不假装完成）：
+        - 专家返回 error_log → 任务标 failed，错误进 state.error_log；
+        - 专家抛异常 → 节点返回 error 阶段（与 code pipeline 失败一致）；
+        - 专家返回空产物但无 error_log（如 GDM 没有 UI 需求）→ 无内容
+          可生成，标记 completed 是正确语义。
+        """
+        try:
+            result = await agent.execute(state) or {}
+        except Exception as e:
+            self.log_error(f"{label}_task_failed", {"error": str(e), "task_id": task.get("id")})
+            return {"error_log": [f"{label} task failed: {e}"], "current_phase": "error"}
+
+        error_log = result.get("error_log") or []
+        task_plan = self._mark_task_completed(
+            state, task, status=TaskStatus.FAILED.value if error_log else TaskStatus.COMPLETED.value
+        )
+        self.log_action(
+            f"{label}_task_dispatched",
+            {"task_id": task.get("id"), "failed": bool(error_log)},
+        )
+
+        increment: Dict[str, Any] = {
+            "task_plan": task_plan,
+            "current_phase": "code_generated",
+        }
+        # 专家产物原样并入 state（ui_scenes/audio_assets 有 merge_dicts
+        # reducer，code_generated/message_bus 同样安全）
+        for key in ("ui_scenes", "audio_assets", "code_generated", "message_bus", "error_log"):
+            if key in result:
+                increment[key] = result[key]
+        return increment
+
+    def _current_task(self, state: GameDevState) -> Optional[Dict[str, Any]]:
+        """从 state 提取当前任务（与 code_generator._get_current_task 同源）。"""
+        current_task_id = state.get("current_task_id")
+        if not current_task_id:
+            return None
+        for task in state.get("task_plan", []):
+            if task.get("id") == current_task_id:
+                return task
+        return None
+
+    def _mark_task_completed(
+        self, state: GameDevState, task: Dict[str, Any], status: str = TaskStatus.COMPLETED.value
+    ) -> List[Dict[str, Any]]:
+        """更新任务计划中指定任务的状态，返回新的任务计划。"""
+        task_plan = [dict(t) for t in state.get("task_plan", [])]
+        for t in task_plan:
+            if t.get("id") == task.get("id"):
+                t["status"] = status
+        return task_plan
 
     async def _orchestrator_node(self, state: GameDevState) -> Dict[str, Any]:
         """编排节点 — 调度下一个任务。
@@ -491,14 +571,6 @@ class GameDevWorkflow:
         """记录错误日志（与 BaseAgent.log_error 语义一致）"""
         safe_details = {(k if k != "error" else "detail_error"): v for k, v in (details or {}).items()}
         self.logger.error("agent_error", error_message=error, **safe_details)
-
-    _NON_CODE_TASK_TYPES = {
-        TaskType.SCENE.value,
-        TaskType.DOCUMENTATION.value,
-        TaskType.CONFIG.value,
-        TaskType.UI.value,
-        "scene", "documentation", "config", "ui",
-    }
 
     # ========== 场景生成（与主图并行） ==========
 

@@ -271,6 +271,17 @@ extends CharacterBody2D
             # 非代码类任务（documentation/config 等）不产出代码：返回占位产物让
             # 上层把任务标记完成——直接 return [] 会让任务永远 pending，
             # 编排器无限重派直到递归上限（真实 E2E 踩过的坑）
+            #
+            # M2-02/M4-02 收窄：ui/audio 两类已由 workflow._code_generator_node
+            # 在进本方法前分派给 ui_generator/audio_generator（真实产物），
+            # 这里不再为它们伪造 docs 占位——若仍走到本分支，说明接线被绕过，
+            # 宁可无产物走 run_pipeline 的"无产物完成"警告路径，也不假装完成。
+            if task_type in (TaskType.UI.value, TaskType.AUDIO.value):
+                self.log_action(
+                    "task_specialist_not_dispatched",
+                    {"type": task_type, "task_id": task.get("id")},
+                )
+                return []
             self.log_action("task_skipped_non_code", {"type": task_type, "task_id": task.get("id")})
             return [{
                 "file_path": f"docs/{task.get('id', 'task')}.md",

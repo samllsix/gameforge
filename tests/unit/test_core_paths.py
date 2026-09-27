@@ -139,6 +139,47 @@ class TestJsonHelpers:
         assert payload["requirement"] == "平台跳跃"
 
 
+class TestResolveWriteRoot:
+    """resolve_write_root：专家 Agent 产物落盘根（M6-01 同类收口，期二·项2）。
+
+    ui_generator / audio_generator 曾经的 ``project_root = Path(ctx.get(
+    "project_root", "."))`` 在未配置时把生成物写进进程 CWD（仓库根），
+    覆盖已跟踪源码——与 scene_generator 的 M6-01 同款事故。
+    """
+
+    def test_absolute_project_root_wins(self, isolated_roots, tmp_path):
+        explicit = tmp_path / "explicit_root"
+        state = {"project_context": {"project_root": str(explicit)}}
+        assert paths.resolve_write_root(state) == explicit
+
+    def test_sandbox_task_dir_next(self, isolated_roots, tmp_path):
+        task_dir = tmp_path / "sandbox_task"
+        state = {
+            "sandbox": {"task": {"task_dir": str(task_dir)}},
+            "project_context": {"requirements": "2D打砖块", "engine": "godot"},
+        }
+        assert paths.resolve_write_root(state) == task_dir
+
+    def test_paths_contract_fallback(self, isolated_roots):
+        state = {"project_context": {"requirements": "2D打砖块", "engine": "godot"}}
+        root = paths.resolve_write_root(state)
+        # project_id 由 resolve_project_id sanitize（中文→_），目录须落在 PROJECTS_ROOT 下
+        assert root.parent == paths.PROJECTS_ROOT
+        assert root.is_dir(), "paths 契约分支必须建目录"
+
+    def test_unresolvable_returns_none_not_cwd(self, isolated_roots, monkeypatch):
+        """解析不出必须返回 None——调用方走错误分支，禁止回落 CWD。"""
+        monkeypatch.delenv("GAMEFORGE_PROJECTS_ROOT", raising=False)
+        state = {"project_context": {}}
+        assert paths.resolve_write_root(state) is None
+        assert paths.resolve_write_root({}) is None
+
+    def test_relative_project_root_ignored(self, isolated_roots):
+        """相对路径 project_root（"." 等）不被信任——它指向仓库根。"""
+        state = {"project_context": {"project_root": "."}}
+        assert paths.resolve_write_root(state) is None
+
+
 class TestGrepConstraint:
     def test_no_other_module_builds_projects_root(self):
         """项目约定：paths.py 之外不得出现 projects 根字面量。"""
