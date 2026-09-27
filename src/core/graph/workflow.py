@@ -33,6 +33,40 @@ from src.core.state.game_state import GameDevState, TaskStatus, TaskType
 from src.sandbox.controller import SandboxController
 
 
+class _PipelineContext:
+    """阶段驱动的执行上下文（M1-01/M1-04 两入口合一）。
+
+    run()（批处理）与 run_with_streaming()（SSE）的区别全部收敛到
+    ``stream`` / ``event_callback`` 两个字段：阶段处理器据此决定事件
+    发不发、图异常外不外抛，流程本体只有一份。
+    """
+
+    __slots__ = (
+        "state", "event_callback", "stream", "start",
+        "sandbox_task", "success", "stop", "graph_ran",
+        "blocked", "smoke_summary", "metrics_recorded",
+    )
+
+    def __init__(self, state, event_callback, stream, start):
+        self.state = state
+        self.event_callback = event_callback
+        self.stream = stream
+        self.start = start
+        self.sandbox_task = None
+        self.success = True
+        self.stop = False
+        self.graph_ran = False
+        self.blocked = False
+        self.smoke_summary = {}
+        #: 配方快速路径由 _run_recipe 自记 run 指标，驱动不得重复计数
+        self.metrics_recorded = False
+
+    async def emit(self, event_type: str, data: Dict[str, Any]) -> None:
+        """发事件；批处理模式（stream=False）静默丢弃——两入口共用一套阶段代码。"""
+        if self.stream and self.event_callback is not None:
+            await self.event_callback(event_type, data)
+
+
 class GameDevWorkflow:
     """游戏开发工作流管理器
 
@@ -1641,283 +1675,281 @@ class GameDevWorkflow:
 
         return False, smoke_summary
 
-    # ========== 运行入口 ==========
+    # ========== 阶段表化两入口合一（M1-01/M1-04） ==========
 
-    async def run(self, input_state: Dict[str, Any]) -> Dict[str, Any]:
-        """运行工作流（批处理模式）"""
-        from src.utils.metrics import (
-            record_file_generated,
-            record_fix_attempt,
-            record_task_completed,
-            record_workflow_run,
-            set_active_workflows,
+    #: 阶段表：run()（批处理）与 run_with_streaming()（SSE）共用的唯一流程定义。
+    #: 顺序即流程；每项是 (阶段名, 处理器方法名)，处理器签名 ``async (ctx)``。
+    #: 新增阶段只改这张表，两个入口自动同步——杜绝"改一处漏一处"的入口漂移
+    #: （历史上批处理入口就漏掉过整条验证闭环）。
+    PIPELINE_PHASES = (
+        ("setup", "_phase_setup"),      # 初始 state / 沙箱任务工作区
+        ("recipe", "_phase_recipe"),    # 配方快速路径（命中即收尾）
+        ("memory", "_phase_memory"),    # 加载项目记忆
+        ("graph", "_phase_graph"),      # 主图执行（ainvoke / astream_events）
+        ("metrics", "_phase_metrics"),  # 任务/文件/修复计数
+        ("post", "_phase_post"),        # 后处理（校验/产物/eval/记忆）
+        ("godot", "_phase_godot"),      # Godot 一键构建（scene_status 满足条件时）
+        ("verify", "_phase_verify"),    # 验证闭环（gd-guard/冒烟/配方/playtest）
+        ("finalize", "_phase_finalize"),  # complete 事件 + 沙箱合并
+    )
+
+    async def _execute(
+        self,
+        input_state: Dict[str, Any],
+        event_callback=None,
+        stream: bool = False,
+    ) -> Dict[str, Any]:
+        """两入口合一的阶段驱动（run / run_with_streaming 的唯一实现）。
+
+        入口差异只剩声明处那一处：``event_callback`` 有无 + ``stream`` 开关
+        （流式模式下图异常发 error 事件后继续收尾；批处理模式直接外抛）。
+        """
+        from src.utils.metrics import record_workflow_run, set_active_workflows
+
+        ctx = _PipelineContext(
+            state=self._make_initial_state(input_state),
+            event_callback=event_callback,
+            stream=stream,
+            start=_time.time(),
         )
-
-        state = self._make_initial_state(input_state)
-        _start = _time.time()
         set_active_workflows(1)
+        try:
+            for _phase_name, handler_name in self.PIPELINE_PHASES:
+                if ctx.stop:
+                    break
+                await getattr(self, handler_name)(ctx)
+        finally:
+            # 所有出口（含配方快速路径）都归零 gauge——历史上 run() 在
+            # 配方命中时直接 return，active_workflows 永远停在 1。
+            # 配方路径的 run 指标由 _run_recipe 自记，这里不重复计数。
+            if not ctx.metrics_recorded:
+                record_workflow_run(ctx.success, _time.time() - ctx.start)
+            set_active_workflows(0)
+        return ctx.state
 
-        # Sandbox：创建任务工作区
-        sandbox_task = None
-        if self.sandbox_enabled:
-            try:
-                project_id = self._resolve_preview_project_id(state) or "default"
-                sandbox_task = self.sandbox.create(project_id, role="director")
-                state.setdefault("sandbox", {})["task"] = sandbox_task
-                self._sandbox_cleanup_if_needed(project_id)
-            except Exception as e:
-                self.logger.warning("sandbox_create_failed", error=str(e))
+    # ── 阶段处理器 ──
 
-        # P1 语义级复用：命中已验证配方 → 快速路径直接返回
-        recipe_state = await self._run_recipe(state, None)
-        if recipe_state is not None:
-            if sandbox_task and self.sandbox_enabled and self.sandbox_auto_merge:
-                try:
-                    self.sandbox.merge(sandbox_task)
-                except Exception as e:
-                    self.logger.warning("sandbox_merge_failed", error=str(e))
-            return recipe_state
+    async def _phase_setup(self, ctx: "_PipelineContext") -> None:
+        """建沙箱任务工作区（失败只告警，不阻断主流程）。"""
+        if not self.sandbox_enabled:
+            return
+        try:
+            project_id = self._resolve_preview_project_id(ctx.state) or "default"
+            ctx.sandbox_task = self.sandbox.create(project_id, role="director")
+            ctx.state.setdefault("sandbox", {})["task"] = ctx.sandbox_task
+            self._sandbox_cleanup_if_needed(project_id)
+        except Exception as e:
+            self.logger.warning("sandbox_create_failed", error=str(e))
 
-        # 加载项目记忆
-        project_name = state.get("project_context", {}).get("project_name", "default")
+    async def _phase_recipe(self, ctx: "_PipelineContext") -> None:
+        """配方快速路径：命中则收尾（指标由 _run_recipe 自记）。"""
+        recipe_state = await self._run_recipe(
+            ctx.state, ctx.event_callback if ctx.stream else None
+        )
+        if recipe_state is None:
+            return
+        ctx.state = recipe_state
+        ctx.metrics_recorded = True
+        ctx.stop = True
+        self._merge_sandbox(ctx)
+
+    async def _phase_memory(self, ctx: "_PipelineContext") -> None:
+        project_name = ctx.state.get("project_context", {}).get("project_name", "default")
         self.memory.project_memory.load(project_name)
 
+    async def _phase_graph(self, ctx: "_PipelineContext") -> None:
+        """主图执行：批处理走 ainvoke，流式走 astream_events + 节点事件映射。
+
+        异常语义（两入口唯一的行为分歧，刻意保留）：
+        - 流式：发 error 事件、回滚沙箱，然后继续走完后置阶段收尾；
+        - 批处理：回滚沙箱后原样外抛（调用方依赖异常感知失败）。
+        """
         max_iterations = self.config.get("agents", {}).get("orchestrator", {}).get("max_iterations", 10)
         recursion_limit = max(max_iterations * 12, 100)
-        _success = True
-
         try:
-            # M2-06：scene 任务已归队图内分发（planner 总建 scene 任务，
-            # orchestrator 派活给 _code_generator_node 的 SCENE 分支），
-            # 不再需要图外 create_task 并行跑场景 + 事后合并字段的 hack
-            state = await self.graph.ainvoke(state, config={"recursion_limit": recursion_limit})
+            if ctx.stream:
+                await ctx.emit("phase_start", {
+                    "phase": "iterating",
+                    "message": "正在执行工作流...",
+                })
+                await self._stream_graph(ctx, recursion_limit)
+            else:
+                ctx.state = await self.graph.ainvoke(
+                    ctx.state, config={"recursion_limit": recursion_limit}
+                )
+            ctx.graph_ran = True
+        except Exception as e:
+            ctx.success = False
+            if ctx.stream:
+                await ctx.emit("error", {"message": f"生成过程出错: {str(e)}"})
+            self._rollback_sandbox(ctx)
+            if not ctx.stream:
+                raise
 
-            for task in state.get("task_plan", []):
-                if task.get("status") == TaskStatus.COMPLETED.value:
-                    record_task_completed(task.get("type", "unknown"))
+    async def _stream_graph(self, ctx: "_PipelineContext", recursion_limit: int) -> None:
+        """流式主图：astream_events + 节点输出到 SSE 事件的映射（P1-3 契约）。"""
+        final_state = None
+        async for event in self.graph.astream_events(
+            ctx.state, version="v2", config={"recursion_limit": recursion_limit}
+        ):
+            kind = event.get("event", "")
+            node_name = event.get("name", "")
 
-            for file_path in state.get("code_generated", {}).keys():
-                ext = file_path.rsplit(".", 1)[-1] if "." in file_path else "unknown"
-                record_file_generated(ext)
+            if kind == "on_chain_end" and node_name == "LangGraph":
+                output = event.get("data", {}).get("output", {})
+                if output and isinstance(output, dict):
+                    final_state = output
+                continue
 
-            for fix in state.get("fix_history", []):
-                record_fix_attempt(fix.get("success", False))
+            if kind == "on_chain_start" and node_name not in ("__start__", "__end__", "LangGraph"):
+                await ctx.emit("phase_start", {
+                    "phase": node_name,
+                    "message": f"正在执行: {node_name}...",
+                })
+            elif kind == "on_chain_end" and node_name not in ("__start__", "__end__", "LangGraph"):
+                output = event.get("data", {}).get("output", {})
+                if output and isinstance(output, dict):
+                    # P1-3 契约：补发前端 handler 期待但后端从未发的事件
+                    gdm = output.get("game_design_model")
+                    if gdm and isinstance(gdm, dict) and node_name == "game_designer":
+                        await ctx.emit("game_design", {
+                            "game_title": gdm.get("game_title") or gdm.get("title") or "",
+                            "genre": gdm.get("genre", ""),
+                            "camera_mode": gdm.get("camera_mode") or gdm.get("camera", {}).get("type", ""),
+                            "objectives": gdm.get("objectives", []),
+                            "mechanics": gdm.get("mechanics", []),
+                        })
+                    new_plan = output.get("task_plan")
+                    if new_plan and node_name == "planner":
+                        await ctx.emit("task_plan", {
+                            "tasks": new_plan,
+                            "message": f"任务计划生成完成，共 {len(new_plan)} 项",
+                        })
+                    # 品类智能匹配结果：SSE 推给前端展示（基款/难度）
+                    genre_match = output.get("genre_match")
+                    if genre_match and node_name == "planner":
+                        await ctx.emit("genre", {
+                            "genre": genre_match.get("genre") or "",
+                            "representative": genre_match.get("representative") or "",
+                            "difficulty": genre_match.get("difficulty") or "medium",
+                            "message": f"品类匹配: {genre_match.get('genre') or '通用'} · 难度 {genre_match.get('difficulty') or 'medium'}",
+                        })
 
-        except Exception:
-            _success = False
-            if sandbox_task and self.sandbox_enabled and self.sandbox_auto_rollback:
-                try:
-                    self.sandbox.rollback(sandbox_task)
-                except Exception as e:
-                    self.logger.warning("sandbox_rollback_failed", error=str(e))
-            raise
-        finally:
-            record_workflow_run(_success, _time.time() - _start)
-            set_active_workflows(0)
+                    new_code = output.get("code_generated", {})
+                    if new_code:
+                        for file_path, content in new_code.items():
+                            await ctx.emit("code_file", {
+                                "file_path": file_path,
+                                "content": content,
+                            })
 
-        await self._post_process(state, None)
+                    review = output.get("review_result")
+                    if review:
+                        await ctx.emit("review_result", review)
 
-        # Godot 一键构建 pipeline
-        if state.get("scene_status") in (None, "pending", "skipped"):
-            await self._try_godot_pipeline(state, lambda *a, **kw: asyncio.sleep(0))
+                    # M2-06：图内 scene 任务缓冲的场景事件在此回放
+                    # （IR 已在节点内落盘，回放保证"落盘先于 scene_complete"）
+                    scene_events = output.get("scene_events")
+                    if scene_events:
+                        await self._replay_scene_events(scene_events, ctx.emit)
 
-        # 验证闭环（与 run_with_streaming 共用同一实现）：gd-guard → 冒烟 → 配方 → playtest。
-        # 此前批处理入口在这里就返回了，gd-guard 闸门/运行时冒烟/playtest 全不跑，
-        # 批量调用方拿到的是未经任何验证的产物。
-        blocked, _smoke_summary = await self._run_verification_chain(
-            state, lambda *a, **kw: asyncio.sleep(0)
+        if final_state is not None:
+            ctx.state = final_state
+
+    async def _phase_metrics(self, ctx: "_PipelineContext") -> None:
+        """任务/文件/修复计数（原两入口各写一遍的同一段）。"""
+        from src.utils.metrics import record_file_generated, record_fix_attempt, record_task_completed
+
+        state = ctx.state
+        for task in state.get("task_plan", []):
+            if task.get("status") == TaskStatus.COMPLETED.value:
+                record_task_completed(task.get("type", "unknown"))
+
+        for file_path in state.get("code_generated", {}).keys():
+            ext = file_path.rsplit(".", 1)[-1] if "." in file_path else "unknown"
+            record_file_generated(ext)
+
+        for fix in state.get("fix_history", []):
+            record_fix_attempt(fix.get("success", False))
+
+    async def _phase_post(self, ctx: "_PipelineContext") -> None:
+        # M2-06：scene 任务已归队图内分发，不再有图外场景任务可等待
+        await self._post_process(ctx.state, None, ctx.emit)
+
+    async def _phase_godot(self, ctx: "_PipelineContext") -> None:
+        if ctx.state.get("scene_status") in (None, "pending", "skipped"):
+            await self._try_godot_pipeline(ctx.state, ctx.emit)
+
+    async def _phase_verify(self, ctx: "_PipelineContext") -> None:
+        ctx.blocked, ctx.smoke_summary = await self._run_verification_chain(
+            ctx.state, ctx.emit
         )
-        if blocked:
-            # gd-guard 拦截：不合并回主线，runnable/warnings 已在链内置位
-            return state
 
-        # Sandbox：成功则合并回主线
-        if sandbox_task and self.sandbox_enabled and self.sandbox_auto_merge:
+    async def _phase_finalize(self, ctx: "_PipelineContext") -> None:
+        """complete 事件（仅流式）+ 沙箱合并；gd-guard 拦截时不合并回主线。"""
+        if ctx.blocked:
+            ctx.stop = True
+            return
+        if ctx.stream:
+            state = ctx.state
+            await ctx.emit("complete", {
+                "phase": "complete",
+                "message": "代码生成完成！",
+                "files": state.get("code_generated", {}),
+                "task_count": len(state.get("task_plan", [])),
+                "fix_count": len(state.get("fix_history", [])),
+                "scene_status": state.get("scene_status", "pending"),
+                "scene_path": state.get("scene_path", ""),
+                "runnable": state.get("runnable"),
+                "runtime_smoke_errors": ctx.smoke_summary.get("runtime_smoke_errors", [])[:5],
+                "runtime_smoke_skipped": ctx.smoke_summary.get("runtime_smoke_skipped", False),
+                "playtest": {
+                    "ok": (state.get("playtest") or {}).get("ok"),
+                    "skipped": (state.get("playtest") or {}).get("skipped", False),
+                    "run_id": (state.get("playtest") or {}).get("run_id"),
+                },
+                "warnings": state.get("warnings", []),
+                **self._preview_meta(state),
+            })
+        self._merge_sandbox(ctx)
+
+    # ── 沙箱收尾小工具（原内联在两入口的 except/finally 里） ──
+
+    def _rollback_sandbox(self, ctx: "_PipelineContext") -> None:
+        if ctx.sandbox_task and self.sandbox_enabled and self.sandbox_auto_rollback:
             try:
-                self.sandbox.merge(sandbox_task)
+                self.sandbox.rollback(ctx.sandbox_task)
+            except Exception as e:
+                self.logger.warning("sandbox_rollback_failed", error=str(e))
+
+    def _merge_sandbox(self, ctx: "_PipelineContext") -> None:
+        if ctx.sandbox_task and self.sandbox_enabled and self.sandbox_auto_merge:
+            try:
+                self.sandbox.merge(ctx.sandbox_task)
             except Exception as e:
                 self.logger.warning("sandbox_merge_failed", error=str(e))
 
-        return state
+    # ========== 运行入口 ==========
+
+    async def run(self, input_state: Dict[str, Any]) -> Dict[str, Any]:
+        """运行工作流（批处理模式）
+
+        M1-01/M1-04：与 run_with_streaming 共用 _execute 阶段驱动，
+        本入口只是"无事件回调"的薄包装。
+        """
+        return await self._execute(input_state, event_callback=None, stream=False)
 
     async def run_with_streaming(
         self, input_state: Dict[str, Any], event_callback
     ) -> Dict[str, Any]:
-        """运行工作流（流式模式）"""
-        from src.utils.metrics import (
-            record_file_generated,
-            record_fix_attempt,
-            record_task_completed,
-            record_workflow_run,
-            set_active_workflows,
+        """运行工作流（流式模式）
+
+        M1-01/M1-04：与 run 共用 _execute 阶段驱动，
+        本入口只是"带事件回调"的薄包装。
+        """
+        return await self._execute(
+            input_state, event_callback=event_callback, stream=True
         )
-
-        state = self._make_initial_state(input_state)
-        _start = _time.time()
-        _success = True
-        set_active_workflows(1)
-
-        # Sandbox：创建任务工作区
-        sandbox_task = None
-        if self.sandbox_enabled:
-            try:
-                project_id = self._resolve_preview_project_id(state) or "default"
-                sandbox_task = self.sandbox.create(project_id, role="director")
-                state.setdefault("sandbox", {})["task"] = sandbox_task
-                self._sandbox_cleanup_if_needed(project_id)
-            except Exception as e:
-                self.logger.warning("sandbox_create_failed", error=str(e))
-
-        # P1 语义级复用：命中已验证配方 → 快速路径直接返回
-        recipe_state = await self._run_recipe(state, event_callback)
-        if recipe_state is not None:
-            if sandbox_task and self.sandbox_enabled:
-                try:
-                    self.sandbox.merge(sandbox_task)
-                except Exception as e:
-                    self.logger.warning("sandbox_merge_failed", error=str(e))
-            return recipe_state
-
-        project_name = state.get("project_context", {}).get("project_name", "default")
-        self.memory.project_memory.load(project_name)
-
-        max_iterations = self.config.get("agents", {}).get("orchestrator", {}).get("max_iterations", 10)
-        recursion_limit = max(max_iterations * 12, 100)
-
-        try:
-            await event_callback("phase_start", {
-                "phase": "iterating",
-                "message": "正在执行工作流...",
-            })
-
-            final_state = None
-            async for event in self.graph.astream_events(state, version="v2", config={"recursion_limit": recursion_limit}):
-                kind = event.get("event", "")
-                node_name = event.get("name", "")
-
-                if kind == "on_chain_end" and node_name == "LangGraph":
-                    output = event.get("data", {}).get("output", {})
-                    if output and isinstance(output, dict):
-                        final_state = output
-                    continue
-
-                if kind == "on_chain_start" and node_name not in ("__start__", "__end__", "LangGraph"):
-                    await event_callback("phase_start", {
-                        "phase": node_name,
-                        "message": f"正在执行: {node_name}...",
-                    })
-                elif kind == "on_chain_end" and node_name not in ("__start__", "__end__", "LangGraph"):
-                    output = event.get("data", {}).get("output", {})
-                    if output and isinstance(output, dict):
-                        # P1-3 契约：补发前端 handler 期待但后端从未发的事件
-                        gdm = output.get("game_design_model")
-                        if gdm and isinstance(gdm, dict) and node_name == "game_designer":
-                            await event_callback("game_design", {
-                                "game_title": gdm.get("game_title") or gdm.get("title") or "",
-                                "genre": gdm.get("genre", ""),
-                                "camera_mode": gdm.get("camera_mode") or gdm.get("camera", {}).get("type", ""),
-                                "objectives": gdm.get("objectives", []),
-                                "mechanics": gdm.get("mechanics", []),
-                            })
-                        new_plan = output.get("task_plan")
-                        if new_plan and node_name == "planner":
-                            await event_callback("task_plan", {
-                                "tasks": new_plan,
-                                "message": f"任务计划生成完成，共 {len(new_plan)} 项",
-                            })
-                        # 品类智能匹配结果：SSE 推给前端展示（基款/难度）
-                        genre_match = output.get("genre_match")
-                        if genre_match and node_name == "planner":
-                            await event_callback("genre", {
-                                "genre": genre_match.get("genre") or "",
-                                "representative": genre_match.get("representative") or "",
-                                "difficulty": genre_match.get("difficulty") or "medium",
-                                "message": f"品类匹配: {genre_match.get('genre') or '通用'} · 难度 {genre_match.get('difficulty') or 'medium'}",
-                            })
-
-                        new_code = output.get("code_generated", {})
-                        if new_code:
-                            for file_path, content in new_code.items():
-                                await event_callback("code_file", {
-                                    "file_path": file_path,
-                                    "content": content,
-                                })
-
-                        review = output.get("review_result")
-                        if review:
-                            await event_callback("review_result", review)
-
-                        # M2-06：图内 scene 任务缓冲的场景事件在此回放
-                        # （IR 已在节点内落盘，回放保证"落盘先于 scene_complete"）
-                        scene_events = output.get("scene_events")
-                        if scene_events:
-                            await self._replay_scene_events(scene_events, event_callback)
-
-            # M2-06：scene 字段已由图内 scene 任务经通道回传，无需再合并
-            if final_state is not None:
-                state = final_state
-
-        except Exception as e:
-            _success = False
-            await event_callback("error", {"message": f"生成过程出错: {str(e)}"})
-            if sandbox_task and self.sandbox_enabled and self.sandbox_auto_rollback:
-                try:
-                    self.sandbox.rollback(sandbox_task)
-                except Exception as rollback_error:
-                    self.logger.warning("sandbox_rollback_failed", error=str(rollback_error))
-
-        for task in state.get("task_plan", []):
-            if task.get("status") == TaskStatus.COMPLETED.value:
-                record_task_completed(task.get("type", "unknown"))
-        for file_path in state.get("code_generated", {}).keys():
-            ext = file_path.rsplit(".", 1)[-1] if "." in file_path else "unknown"
-            record_file_generated(ext)
-        for fix in state.get("fix_history", []):
-            record_fix_attempt(fix.get("success", False))
-        record_workflow_run(_success, _time.time() - _start)
-        set_active_workflows(0)
-
-        # M2-06：scene 任务已归队图内分发，不再有图外场景任务可等待
-        await self._post_process(state, None, event_callback)
-
-        # Godot 一键构建 pipeline
-        if state.get("scene_status") in (None, "pending", "skipped"):
-            await self._try_godot_pipeline(state, event_callback)
-
-        # 验证闭环（与 run 共用同一实现）：gd-guard → 冒烟 → 配方沉淀 → playtest → 稳定性指标
-        blocked, smoke_summary = await self._run_verification_chain(state, event_callback)
-        if blocked:
-            return state
-
-        await event_callback("complete", {
-            "phase": "complete",
-            "message": "代码生成完成！",
-            "files": state.get("code_generated", {}),
-            "task_count": len(state.get("task_plan", [])),
-            "fix_count": len(state.get("fix_history", [])),
-            "scene_status": state.get("scene_status", "pending"),
-            "scene_path": state.get("scene_path", ""),
-            "runnable": state.get("runnable"),
-            "runtime_smoke_errors": smoke_summary.get("runtime_smoke_errors", [])[:5],
-            "runtime_smoke_skipped": smoke_summary.get("runtime_smoke_skipped", False),
-            "playtest": {
-                "ok": (state.get("playtest") or {}).get("ok"),
-                "skipped": (state.get("playtest") or {}).get("skipped", False),
-                "run_id": (state.get("playtest") or {}).get("run_id"),
-            },
-            "warnings": state.get("warnings", []),
-            **self._preview_meta(state),
-        })
-
-        # Sandbox：成功则合并回主线
-        if sandbox_task and self.sandbox_enabled and self.sandbox_auto_merge:
-            try:
-                self.sandbox.merge(sandbox_task)
-            except Exception as e:
-                self.logger.warning("sandbox_merge_failed", error=str(e))
-
-        return state
-
 
 def create_workflow(config: Dict[str, Any]) -> GameDevWorkflow:
     """创建工作流实例"""
