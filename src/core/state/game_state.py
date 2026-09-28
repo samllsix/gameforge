@@ -31,6 +31,50 @@ def append_to_bus(
     return old + new
 
 
+def merge_task_plan(
+    old: List[Dict[str, Any]], new: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """M1-06：任务清单按 id 合并，completed 终态只进不退。
+
+    修复前 ``task_plan`` 无 reducer（LastValue 语义）：每个写人都必须回传
+    完整清单，后写**整体替换**先写——漏返回或基于过期快照回传时，已完成
+    的任务被回滚成 pending，编排器无限重派（E2E 实测踩坑，见
+    ``code_generator`` 内"完成状态落不了地"注释）。
+
+    合并规则：
+    - 按 ``id`` 对齐，new 的同 id 任务覆盖 old（状态推进）；
+    - old 中已 ``completed`` 的任务不被 new 的过期状态回滚（终态保护）；
+      ``failed`` 不设防，保留 fix 重试语义；
+    - new 出现的新 id 追加到末尾，old 的顺序即计划顺序，保持稳定；
+    - 无 id 的任务无法对齐，按新任务追加；
+    - 返回值全是副本，不改动调用方传入的 list/dict。
+    """
+    old = old or []
+    new = new or []
+    if not old:
+        return [dict(t) for t in new]
+    if not new:
+        return [dict(t) for t in old]
+    merged: List[Dict[str, Any]] = [dict(t) for t in old]
+    index = {t.get("id"): i for i, t in enumerate(merged) if t.get("id") is not None}
+    for t in new:
+        t = dict(t)
+        tid = t.get("id")
+        if tid is None or tid not in index:
+            if tid is not None:
+                index[tid] = len(merged)
+            merged.append(t)
+            continue
+        i = index[tid]
+        if (
+            merged[i].get("status") == TaskStatus.COMPLETED.value
+            and t.get("status") != TaskStatus.COMPLETED.value
+        ):
+            continue  # 终态保护：completed 不回滚到 pending/failed
+        merged[i] = t
+    return merged
+
+
 class TaskStatus(str, Enum):
     """任务状态枚举"""
 
@@ -146,12 +190,13 @@ class GameDevState(TypedDict):
 
     使用 Annotated 类型标记 reducer：
     - list + add: 多节点返回值自动追加合并（error_log, warnings, fix_history, code_artifacts）
-    - dict + merge_dicts: 多节点返回值自动字典合并（code_generated）
+    - dict + merge_dicts: 多节点返回值自动字典合并（code_generated, audio_assets, ui_scenes）
+    - list + merge_task_plan: 任务清单按 id 合并，completed 终态不回滚（task_plan，M1-06）
     - 普通类型: 后写入覆盖前值（current_phase, current_task_id 等）
     """
 
-    # 任务规划
-    task_plan: List[Dict[str, Any]]
+    # 任务规划 — reducer: 按 id 合并（M1-06，修复前无 reducer 靠整体替换传递）
+    task_plan: Annotated[List[Dict[str, Any]], merge_task_plan]
     current_task_id: Optional[str]
 
     # 品类智能匹配结果（genre_specs.match_genre 的产物，供 SSE 推送与下游生成参考）
