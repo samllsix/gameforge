@@ -85,6 +85,24 @@ func _ready() -> void:
 	pass
 """
 
+# LLM 生成的混合缩进脚本（gf_mul51lxy2zq 2026-09-28 实测形态）：
+# 头部 4 空格 + take_damage 整段 tab —— GDScript 直接 Parse Error
+_MIXED_LLM_SCRIPT = (
+    "## 玩家控制器\n"
+    "extends CharacterBody2D\n"
+    "\n"
+    "func _physics_process(delta: float) -> void:\n"
+    "    move_and_slide()\n"
+    "\n"
+    "func take_damage(amount: int = 1) -> void:\n"
+    "\t# 转交 GameManager\n"
+    "\tvar gm := get_tree().root.get_node_or_null(\"GameManager\")\n"
+    "\tif gm and gm.has_method(\"take_damage\"):\n"
+    "\t\tgm.take_damage(amount)\n"
+    "\t\treturn\n"
+    "\t_health -= amount\n"
+)
+
 # 零脚本挂载的静态布景 tscn（旧项目实测形态）
 _LEGACY_TSCN = """[gd_scene load_steps=1 format=3]
 
@@ -224,6 +242,7 @@ def test_repair_idempotent(tmp_path):
     second = repair_legacy_project(str(tmp_path))
     assert second["scripts_written"] == []
     assert second["scripts_upgraded"] == []
+    assert second["scripts_normalized"] == []  # 无 tab 可拉平
     assert second["scene_rebuilt"] is False
     assert second["input_actions_written"] is False
 
@@ -246,7 +265,7 @@ def test_repair_skips_without_scene_ir(tmp_path):
 
 
 def test_repair_skips_llm_generated_scripts(tmp_path):
-    """LLM 生成/手改脚本（无旧模板特征）不被覆盖。"""
+    """LLM 生成/手改脚本（无旧模板特征）不被覆盖——但缩进仍会被拉平。"""
     from src.engine.godot.packaging_kit import repair_legacy_project
 
     _make_legacy_project(tmp_path)
@@ -258,7 +277,32 @@ def test_repair_skips_llm_generated_scripts(tmp_path):
     )
     result = repair_legacy_project(str(tmp_path))
     assert "scripts/player/player_controller.gd" not in result["scripts_upgraded"]
-    assert "custom" not in custom.read_text(encoding="utf-8")  # 未被覆盖
+    text = custom.read_text(encoding="utf-8")
+    assert "custom" not in text  # 内容未被覆盖
+    assert "\t" not in text  # 但 tab 缩进被拉平（GDScript 禁混用）
+
+
+def test_repair_normalizes_llm_mixed_script(tmp_path):
+    """LLM 混合缩进脚本（gf_mul51lxy2zq 实测形态）：不覆盖内容，只拉平 tab。
+
+    这类脚本无旧模板特征（get_node_or_null 无 $、game_manager 有 restart），
+    升级逻辑修不到——只有无归属判断的 1c 归一化步骤能救。
+    """
+    from src.engine.godot.packaging_kit import repair_legacy_project
+
+    _make_legacy_project(tmp_path)
+    mixed = (
+        tmp_path / "scripts" / "player" / "player_controller.gd"
+    )
+    mixed.write_text(_MIXED_LLM_SCRIPT, encoding="utf-8")
+    result = repair_legacy_project(str(tmp_path))
+    assert "scripts/player/player_controller.gd" in result["scripts_normalized"]
+    text = mixed.read_text(encoding="utf-8")
+    assert "\t" not in text
+    # 代码语义完整保留（只改缩进）
+    assert "gm.take_damage(amount)" in text
+    assert "_health -= amount" in text
+    assert "move_and_slide()" in text
 
 
 def test_scene_builder_injects_groups(tmp_path):

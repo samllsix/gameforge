@@ -229,6 +229,42 @@ def _ensure_input_actions(project_path: str) -> bool:
     return _write_text(cfg, text + "\n".join(lines))
 
 
+def _normalize_project_scripts(project_path: str) -> List[str]:
+    """把项目内全部 .gd 的行首 tab 拉平为 4 空格。返回改动文件列表。
+
+    覆盖 scripts/ autoload/ 等一切位置——LLM 生成物不匹配旧模板特征，
+    只有"见 tab 就拉平"这种无归属判断的策略才能修到（gf_mul51lxy2zq
+    实测：take_damage 整段 tab，升级逻辑因 `get_node_or_null` 无 $
+    特征而跳过）。跳过 .godot/.gameforge 等构建缓存目录。
+    """
+    from src.engine.godot.gdscript_style import normalize_indentation
+
+    skip_dirs = {".godot", ".gameforge", "__pycache__", ".git"}
+    changed_files: List[str] = []
+    for root, dirs, files in os.walk(project_path):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fname in files:
+            if not fname.endswith(".gd"):
+                continue
+            full = os.path.join(root, fname)
+            try:
+                with open(full, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except OSError:
+                continue
+            new_content, changed = normalize_indentation(content)
+            if changed and _write_text(full, new_content):
+                rel = os.path.relpath(full, project_path).replace(os.sep, "/")
+                changed_files.append(rel)
+    if changed_files:
+        logger.info(
+            "packaging_kit.scripts_normalized",
+            project=project_path,
+            files=changed_files,
+        )
+    return changed_files
+
+
 def repair_legacy_project(project_path: str) -> Dict[str, Any]:
     """就地修复历史/半成品项目，使其能过发布门禁并可玩。
 
@@ -236,6 +272,8 @@ def repair_legacy_project(project_path: str) -> Dict[str, Any]:
     1. 脚本补齐/升级：scene_ir 声明了脚本但文件缺失 → 按当前模板生成；
        已存在但可 100% 归因为旧模板（$ 硬查找 / game_manager 无 restart）
        → 覆盖升级；其余脚本不动
+    1c. 缩进归一化：项目内全部 .gd 的行首 tab 拉平为 4 空格
+        （LLM 生成物常见 tab/space 混用，GDScript 直接 Parse Error）
     2. 场景重建：main.tscn 零脚本挂载（静态布景）→ 按 scene_ir 确定性重建
        （布局/配色与旧版逐点一致，新增挂载 + 碰撞体 + groups + HUD 层）
     3. 输入映射：project.godot 缺 [input] → 注入 move_left/move_right/jump
@@ -248,6 +286,7 @@ def repair_legacy_project(project_path: str) -> Dict[str, Any]:
         "skipped": None,
         "scripts_written": [],
         "scripts_upgraded": [],
+        "scripts_normalized": [],
         "scene_rebuilt": False,
         "input_actions_written": False,
         "packaging": {},
@@ -332,6 +371,11 @@ def repair_legacy_project(project_path: str) -> Dict[str, Any]:
             art = build_artifact(kind, {}, {"id": f"repair_{kind}"})
             if art and _write_text(full, art["content"]):
                 result["scripts_upgraded"].append("res://" + rel)
+
+    # 1c) 缩进归一化：LLM 生成的脚本可能 tab/space 混用（GDScript 直接
+    # Parse Error，冒烟阶段才暴露，且不匹配旧模板特征、上面的升级逻辑
+    # 修不到）——不判断归属，项目内全部 .gd 一律拉平为 4 空格
+    result["scripts_normalized"] = _normalize_project_scripts(project_path)
 
     # 2) 场景重建（仅当零脚本挂载——不覆盖用户手工场景）
     tscn_path = os.path.join(project_path, "scenes", "main.tscn")

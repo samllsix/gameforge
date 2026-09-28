@@ -110,9 +110,27 @@ class SandboxController:
 
         snap_id = self.snapshots.snapshot_file(task_dir, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        content = self._normalize_gdscript(rel_path, content)
         target.write_text(content, encoding="utf-8")
         logger.info("sandbox.modified", task=task["task_id"], path=rel_path, prev_snap=snap_id)
         return snap_id or ""
+
+    @staticmethod
+    def _normalize_gdscript(rel_path: str, content: str) -> str:
+        """GDScript 落盘前把行首 tab 拉平为 4 空格。
+
+        GDScript 禁止 tab/space 混用（直接 Parse Error，整文件加载失败），
+        LLM 生成的代码经常混用——冒烟测试能抓但太晚（用户已点了导出）。
+        在 agent 产物的总闸这里归一化，脏代码根本到不了磁盘。
+        """
+        if not rel_path.endswith(".gd") or "\t" not in content:
+            return content
+        from src.engine.godot.gdscript_style import normalize_indentation
+
+        new_content, changed = normalize_indentation(content)
+        if changed:
+            logger.warning("sandbox.gdscript_tab_normalized", path=rel_path)
+        return new_content
 
     def delete_file(self, task: Dict[str, str], rel_path: str) -> bool:
         """删除工作区文件（先快照后删，可回滚）。"""

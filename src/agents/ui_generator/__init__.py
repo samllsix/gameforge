@@ -704,7 +704,12 @@ class UIGeneratorAgent(BaseAgent):
             if scene.get("script_content") and scene.get("script_path"):
                 script_path = self._resolve_path(project_root, scene["script_path"])
                 script_path.parent.mkdir(parents=True, exist_ok=True)
-                script_path.write_text(scene["script_content"], encoding="utf-8")
+                # GDScript 禁 tab/space 混用（直接 Parse Error）——LLM 生成物
+                # 落盘前拉平行首 tab，别等冒烟测试在门禁末端才炸
+                from src.engine.godot.gdscript_style import normalize_indentation
+
+                script_content, _ = normalize_indentation(scene["script_content"])
+                script_path.write_text(script_content, encoding="utf-8")
                 logger.info(f"写入 UI 脚本: {script_path}")
 
     @staticmethod
