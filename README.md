@@ -22,7 +22,7 @@ GameForge 是一个基于 **Multi-Agent 架构** 的 Godot 游戏研发 AI 工�
 
 ### 核心价值
 
-- **Multi-Agent 协作**：6 个核心图节点 Agent + 辅助能力（场景 / UI / 音频），审查、重构、测试、修复并入代码生成内部 Pipeline
+- **Multi-Agent 协作**：5 个核心图节点 Agent + 辅助能力（场景 / UI / 音频，由图内 `code_generator` 按任务类型分发），审查、重构、测试、修复并入代码生成内部 Pipeline
 - **Godot 4.x 专用**：生成符合规范的 GDScript (`.gd`) 与场景文件 (`.tscn`)
 - **场景 IR 生成**：GameDesignModel → Scene IR → `.tscn`，与主工作流并行执行
 - **Headless 编译校验**：Godot headless 模式自动校验脚本编译与场景完整性
@@ -553,7 +553,7 @@ pytest --cov=src --cov-report=html
 
 ## 路线图
 
-- [x] Multi-Agent 协作引擎（6 核心图节点 + Pipeline 内审查/修复）
+- [x] Multi-Agent 协作引擎（5 核心图节点 + Pipeline 内审查/修复，另 9 阶段流水线）
 - [x] Godot 4.x 代码与场景生成
 - [x] LangGraph StateGraph 工作流
 - [x] Web 界面 + SSE 流式反馈

@@ -117,7 +117,7 @@ run_pipeline()  ← src/agents/code_generator/__init__.py:962
 | M2-02 | `ui_generator`（759 行 + 474 行工具 + 700 行测试）与 `audio_generator`（404 行）零接线 | **高** | ✅ 已修（期二·项2 + 收尾）。`workflow.py:20,28,94,95` 导入实例化，`:399-402` 按 type 分派；产物真实落盘（`ui_generator:681-707` 写 `.tscn`/`.gd`，`audio_generator:346-374,416` 写音频字节 + import 配置） |
 | M2-03 | 5 个审核角色折叠进 code_generator，无独立配置/故障隔离/可观测性 | **高** | ✅ 已修（期二·项3）。`src/agents/` 下 `code_reviewer`/`refactor`/`test_generator`/`main_reviewer`/`debugger` 五目录独立；`code_generator:128-132` 实例化、`:813-847` 委托；`AgentType` 6→11 值 |
 | M2-04 | workflow 直接调 `fix_code()` 5 处，破坏分层抽象 | 中 | ✅ 已修（期二·项3）。`fix_code` 已无调用方；改为 `DebuggerAgent.submit_feedback(state, error_log, source=...)`，workflow 4 处（`:195,935,1026,1146`）+ code_generator 1 处（`:841`），来源与尝试次数记入修复历史 |
-| M2-05 | workflow 扛了 8 类执行活（扫描/冒烟/试玩/构建/后处理/配方/沙箱） | 中 | ❌ **未修**。`workflow.py` 现 **1956 行**（调研时 1972 行），8 类执行活一行未下沉。这是期一/期二唯一完全没启动的项 |
+| M2-05 | workflow 扛了 8 类执行活（扫描/冒烟/试玩/构建/后处理/配方/沙箱） | 中 | ❌ **未修**。`workflow.py` 现 **2023 行**（调研时 1972 行，2026-09-28 实测；此前本文误记 1956），8 类执行活一行未下沉。这是期一/期二唯一完全没启动的项 |
 | M2-06 | `scene_generator` 走图外并行，绕过 leader 任务分发 | 中 | ✅ 已修（期二·项4）。`workflow.py:403-405` scene 任务走 `_run_scene_task` 图内分发；全文件已无 `asyncio.create_task`；`_run_scene_generation` 仅被 `:434` 调用 |
 | M2-07 | code_generator 1319 行，是全项目第二大文件 | 中 | ✅ 已修（期二·项3）。现 **879 行**（-440 行 / -33%），模板逻辑拆至 `godot_templates.py` |
 

@@ -144,6 +144,15 @@ export 端点（api/main.py:1222）
 
 - **M5-01 / M5-05**：去掉每行 `break`（改报所有命中）；增加常见变形检测——拼串常量折叠（`"OS." + "execute"`）、跨行拼接、十六进制/字符串构造
 - **M5-04**：补齐 `Expression`、`Object.call`、`call_group` 等反射与动态调用入口
+  - ⚠️ **实施前必读（2026-09-28 新增警告）**：匹配是**裸子串** `code.contains(pat)`（`main.rs:131-132`），
+    直接加 `Object.call` 会命中 `Object.call_deferred(...)`（Godot 极常用，生成代码里几乎必然出现）
+    → **把合法代码判成 block，导出门禁直接 502**。
+    加规则前必须先做误报保护：改用带边界的模式（`Object.call(` / 词边界正则），或加"排除列表"。
+    同类地雷参考：Rust 侧 `Engine.get_frames()` **带括号是有意的**——不带括号会被合法且常用的
+    `Engine.get_frames_drawn()` 命中（实测 `projects/e2e_playable5/addons/gameforge/playtest_recorder.gd:101` 就有这一行，
+    且该文件不在 13 项 TRUSTED_FILES 内，**会被扫**）。
+  - 另注：Python 镜像 `DANGEROUS_APIS` 由 `tests/unit/test_gd_guard_blacklist_sync.py` 断言逐项+顺序一致，
+    加规则时两侧都要动，且**必须逐字节照抄，不要"意译"**（去掉括号就改变匹配语义）。
 - **M5-06**：**黑名单改单一事实源**——以 Rust 的 `BLOCK_PATTERNS` 为准，构建时生成 Python 的 `DANGEROUS_APIS`（加一个单测断言两边一致）。✅ **2026-09-28 落地**：先补齐一致性 + 同步单测（`test_gd_guard_blacklist_sync.py` 解析 Rust 源码比对）；"构建时生成"这一更强的形态（真正消除第二份副本）仍可选做
 - **验收**：`cargo test` 新增绕过用例（拼串/跨行）必须 block；Python 单测断言黑名单与 Rust 同步
 

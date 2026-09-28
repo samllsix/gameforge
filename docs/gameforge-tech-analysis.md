@@ -2,6 +2,12 @@
 
 > 基于对 `D:\game_project` 源码的实际通读（非 README 复述）。所有结论均带文件:行号佐证。
 > 分析时间：2026-09-15
+>
+> ⚠️ **阅读须知（2026-09-28 追加）**：本文行号基线为 **2026-09-15 的通读版本**，之后的多次重构
+> （期一/期二共数十个提交）已使部分行号漂移——`workflow.py` 从当时的 1972 行变为现在的
+> **2023 行**。**引用时请以「函数/符号名」为准，行号仅作大致定位**。
+> 已发现并订正的两处：§3.1「并行场景生成」已被 M2-06 推翻（见该节横幅）、§5 的 8 条偏差已加状态列复核。
+> 未逐条校准的其余行号不逐一追改——这类引用天然易腐，改完下次提交又漂。
 
 ---
 
@@ -363,16 +369,16 @@ if spec.representative.split(" ")[0].lower() in text:
 
 以下是对照源码后发现的、文档与实现不一致或值得关注的点：
 
-| # | 问题 | 位置 | 影响 |
-|---|------|------|------|
-| 1 | README 称"6 个核心图节点"，实际 `add_node` 只有 **5 个**（`scene_generator` 不在图内） | `workflow.py:203-207` | 文档误导 |
-| 2 | `config.yaml` 仍保留 `code_reviewer` / `test_generator` / `debugger` / `refactor` 的模型条目，但对应 Agent 目录已不存在 | `config.yaml:56-75` | 历史残留配置 |
-| 3 | `fast_mode` 默认 True 时 `_refactor` Phase **空转**（原样返回） | `code_generator:1163-1170` | 名义存在的 Phase |
-| 4 | 评测体系的 `code_quality_score` / `naming_convention_score` **只对 `.cs` 生效**，`.gd` 不参与计算 | `eval/metrics/__init__.py:302,311` | Godot 项目这两项指标无效 |
-| 5 | MCP 工具链（image/engine/asset/knowledge/test）**已实现但未接入主链路**，全仓仅 `examples/` 与 `tests/` 引用 `MCPClientManager` | `mcp/client/manager.py:232` | 当前实际只服务于外部 IDE 集成 |
-| 6 | `playtest.enabled` / `sandbox.enabled` / VLM 审查**默认全部关闭** | `config.yaml:192,220` | 四道闸门中实际只有前两道默认生效 |
-| 7 | `engine_server.py` 文件首字节带 UTF-8 BOM | `mcp/servers/engine_server.py` | 导入需 `encoding="utf-8-sig"` |
-| 8 | 图无 checkpointer，流程不可中断续跑 | `workflow.py:228` | 长任务中断即丢失 |
+| # | 问题 | 位置 | 影响 | 状态（2026-09-28 复核） |
+|---|------|------|------|------|
+| 1 | README 称"6 个核心图节点"，实际 `add_node` 只有 **5 个**（`scene_generator` 不在图内） | `workflow.py:232-236` | 文档误导 | ✅ **已修**：README `:25` / `:556` 均改为 **5 个**，并注明辅助能力（场景/UI/音频）由图内 `code_generator` 按任务类型分发 |
+| 2 | `config.yaml` 仍保留 `code_reviewer` / `test_generator` / `debugger` / `refactor` 的模型条目，但对应 Agent 目录已不存在 | `config.yaml:57-72` | 历史残留配置 | ✅ **已失效**：期二·项3 后 `src/agents/{code_reviewer,test_generator,debugger,refactor,main_reviewer}` 五目录均已独立存在，这些配置项**不再是残留** |
+| 3 | `fast_mode` 默认 True 时 `_refactor` Phase **空转**（原样返回） | `code_generator` | 名义存在的 Phase | ✅ **已失效**：`code_generator/__init__.py` 已无 `fast_mode`（现 879 行） |
+| 4 | 评测体系的 `code_quality_score` / `naming_convention_score` **只对 `.cs` 生效**，`.gd` 不参与计算 | `eval/metrics/__init__.py:302,311` | Godot 项目这两项指标无效 | ❌ **仍成立**（复核：两处 `if path.endswith(".cs")` 未变）——纯 `.gd` 项目这两项指标**静默不计算** |
+| 5 | MCP 工具链（image/engine/asset/knowledge/test）**已实现但未接入主链路**，全仓仅 `examples/` 与 `tests/` 引用 `MCPClientManager` | `mcp/client/manager.py:232` | 当前实际只服务于外部 IDE 集成 | ❌ **仍成立**（`MCPClientManager` 在 `src/` 内只出现在 `mcp/client/` 自身） |
+| 6 | `playtest.enabled` / `sandbox.enabled` / VLM 审查**默认全部关闭** | `config.yaml` | 四道闸门中实际只有前两道默认生效 | ❌ **仍成立**（复核：`sandbox` `:193` / `playtest` `:221` / `visual_review` `:233` 均 `enabled: false`） |
+| 7 | `engine_server.py` 文件首字节带 UTF-8 BOM | `mcp/servers/engine_server.py` | 导入需 `encoding="utf-8-sig"` | ✅ **已失效**：首字节实测为 `"""`，无 BOM |
+| 8 | 图无 checkpointer，流程不可中断续跑 | `workflow.py` | 长任务中断即丢失 | ❌ **仍成立**（`workflow.py` 内 `checkpointer` / `MemorySaver` 零命中） |
 
 其中 **#4** 和 **#6** 最值得优先处理：#4 是"评测显示 100 分但其实没测"，#6 意味着"编译通过 ≠ 可玩"这个最核心的承诺在默认配置下并未被验证。
 

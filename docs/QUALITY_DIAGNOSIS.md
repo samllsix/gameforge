@@ -133,6 +133,22 @@ Unity → Godot 的迁移只做完了主干，**所有验证与度量相关的�
 
 ### 1.7 归因修正：视觉并非"没有资产"（本文档早期判断有误）
 
+> 🔴 **本节结论已过期（2026-09-28 标注）**
+>
+> 本节的抽样样本全部是 **2026-09-04~09-05** 的产物。"资产管线完整工作"当时成立，
+> **但自 2026-09-25 起已不成立**：合并提交 `f66d04b`（「合并 origin/L 最新进度（保留本地增量）」）
+> 删除了 `api/main.py` 预览端点里对 `forge_assets` + `write_project` 的调用，
+> 而 `forge_assets` 与 `write_project` **此后没有任何生产调用方**。
+>
+> 实测证据：`projects/*/scenes/main.tscn` 的 `type="Texture2D"` 引用数——
+> 09-04~09-05 的 12 个项目全部 **10 条**；09-26~09-28 的 7 个项目全部 **0 条**（`assets/gen` 也为 0 张）。
+>
+> 当前生产 `.tscn` 由 `workflow.py:864` 的 `GodotSceneBuilder.build_tscn` 生成，
+> 它只挂脚本、不挂贴图（`_add_ext_resource` 仅发 `type="Script"`）。
+> 详见 `docs/research/04_场景生成调研.md` §4.3 的订正表。
+>
+> **保留本节原文作为"抽样错误"的方法论案例**，但引用其结论前请先确认产物日期。
+
 **修正一处错误判断**：本文档初版据 `RUNTIME_SCRIPTS` 里 `extends ColorRect` 推断"视觉是程序化色块、无贴图精灵"。
 复核实际产物后，**该判断不成立**：
 
@@ -144,7 +160,7 @@ Unity → Godot 的迁移只做完了主干，**所有验证与度量相关的�
 | `grid_snake_demo` | — | 网格游戏，程序化绘制（**设计如此，非降级**） |
 | `space_demo` | 无 assets 目录 | 疑似失败产物 |
 
-资产管线（`asset_forge.forge_assets` ← `scene_to_godot.write_project:1832`）**完整工作**，
+资产管线（`asset_forge.forge_assets` ← `scene_to_godot.write_project:1832`）**当时完整工作**（⚠️ 2026-09-25 起已断，见本节顶部横幅），
 `.env` 中 `STEP_API_KEY` / `SENSENOVA_API_KEY` 均已配置。`grid_snake_demo` 的色块是**该品类的正常表现**，
 不是资产生成失败的证据——**初版把它当成了普遍现象，这是抽样错误**。
 
