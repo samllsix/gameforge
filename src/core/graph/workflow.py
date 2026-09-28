@@ -829,6 +829,8 @@ class GameDevWorkflow:
         """
         import asyncio
 
+        # SceneIR 契约补齐：实体声明了脚本但任务漏排 → 先补生成再写盘/建场景
+        self._ensure_entity_scripts(state)
         code_files = state.get("code_generated", {})
         gd_files = {k: v for k, v in code_files.items() if k.endswith(".gd")}
         if not gd_files:
@@ -858,8 +860,15 @@ class GameDevWorkflow:
                     scene_desc = None
         if scene_desc and isinstance(scene_desc, dict):
             try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder
+                from src.engine.godot.scene_builder import GodotSceneBuilder, ensure_hud_layer
                 tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
+                # HUD 层注入：ui_manager 脚本存在但场景无 CanvasLayer 时补上
+                # （否则分数/血量脚本是死代码，玩家看不见）
+                from src.agents.code_generator.godot_templates import template_file_path
+
+                ui_path = template_file_path("ui")
+                if ui_path and ui_path.removeprefix("res://") in code_files:
+                    tscn_text = ensure_hud_layer(tscn_text, ui_path)
                 name = scene_desc.get("scene_name", "GameScene")
                 # 固定写 scenes/main.tscn：project.godot 的 run/main_scene、
                 # 预览端 _need_build、基线检查与导出端点都只认这个路径
@@ -1252,6 +1261,8 @@ class GameDevWorkflow:
         """
         import asyncio
 
+        # SceneIR 契约补齐：实体声明了脚本但任务漏排 → 先补生成再写盘/建场景
+        self._ensure_entity_scripts(state)
         code_files = state.get("code_generated", {})
         gd_files = {k: v for k, v in code_files.items() if k.endswith(".gd")}
         if not gd_files:
@@ -1281,8 +1292,15 @@ class GameDevWorkflow:
                     scene_desc = None
         if scene_desc and isinstance(scene_desc, dict):
             try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder
+                from src.engine.godot.scene_builder import GodotSceneBuilder, ensure_hud_layer
                 tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
+                # HUD 层注入：ui_manager 脚本存在但场景无 CanvasLayer 时补上
+                # （否则分数/血量脚本是死代码，玩家看不见）
+                from src.agents.code_generator.godot_templates import template_file_path
+
+                ui_path = template_file_path("ui")
+                if ui_path and ui_path.removeprefix("res://") in code_files:
+                    tscn_text = ensure_hud_layer(tscn_text, ui_path)
                 name = scene_desc.get("scene_name", "GameScene")
                 # 固定写 scenes/main.tscn：project.godot 的 run/main_scene、
                 # 预览端 _need_build、基线检查与导出端点都只认这个路径
@@ -1353,6 +1371,22 @@ class GameDevWorkflow:
                     generated_classes.add(m.group(1))
 
         from src.core.tools import is_godot_builtin
+
+        def _registry_path_generated(comp_type: str) -> bool:
+            """组件类名经注册表解析出的路径是否已生成。
+
+            现行模板产物（scripts/player/player_controller.gd 等）不带 class_name，
+            类名匹配永远 miss；按注册表路径匹配才能保留真实存在的脚本引用
+            （2026-09-28：PlayerController 因此前被误清，场景零挂载）。
+            """
+            try:
+                from src.agents.code_generator.godot_templates import resolve_script_path
+
+                path = resolve_script_path(comp_type)
+            except Exception:  # noqa: BLE001
+                return False
+            return bool(path) and path.removeprefix("res://") in code_generated
+
         removed_scripts = []
 
         def _clean_components(components):
@@ -1361,7 +1395,11 @@ class GameDevWorkflow:
                 comp_type = comp.get("type", "")
                 if not comp_type:
                     cleaned.append(comp)
-                elif is_godot_builtin(comp_type) or comp_type in generated_classes:
+                elif (
+                    is_godot_builtin(comp_type)
+                    or comp_type in generated_classes
+                    or _registry_path_generated(comp_type)
+                ):
                     cleaned.append(comp)
                 else:
                     removed_scripts.append(comp_type)
@@ -1379,6 +1417,47 @@ class GameDevWorkflow:
             state.setdefault("warnings", []).append(
                 f"场景描述中引用了未生成的脚本（已移除）: {', '.join(set(removed_scripts))}"
             )
+
+    def _ensure_entity_scripts(self, state: GameDevState) -> None:
+        """SceneIR 声明了实体脚本但 code_generated 缺文件时，按注册表模板补齐。
+
+        场景挂载（scene_builder._resolve_script）按实体 script 类名解析路径并
+        挂载；文件不存在会被 sanitizer 清掉 → 场景零挂载 → 游戏是静态布景
+        （2026-09-28 实测 gf_mul1hx2ek7g：main.tscn 零脚本挂载）。Planner 漏排
+        coin/enemy 等脚本任务时（实测发生过），这里按 SceneIR 契约确定性补齐，
+        保证"场景声明的脚本一定存在、一定挂得上"。
+        """
+        scene_ir = state.get("scene_ir") or {}
+        entities = scene_ir.get("entities") or []
+        if not entities:
+            return
+        code_generated = state.setdefault("code_generated", {})
+        try:
+            from src.agents.code_generator.godot_templates import (
+                build_artifact,
+                resolve_script_kind,
+            )
+        except Exception:  # noqa: BLE001
+            return
+        gdm = state.get("game_design_model") or {}
+        for ent in entities:
+            script_class = ent.get("script")
+            if not script_class:
+                continue
+            kind = resolve_script_kind(str(script_class))
+            if not kind:
+                continue
+            artifact = build_artifact(
+                kind, gdm, {"id": f"entity_{ent.get('name', kind)}"}, "godot"
+            )
+            if not artifact:
+                continue
+            rel = artifact["file_path"].removeprefix("res://")
+            if rel not in code_generated:
+                code_generated[rel] = artifact["content"]
+                state.setdefault("warnings", []).append(
+                    f"实体脚本补齐（{ent.get('name', '?')} → {rel}）"
+                )
 
     def _add_project_artifacts(self, state: GameDevState) -> None:
         """生成 Godot 项目产物"""

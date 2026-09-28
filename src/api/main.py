@@ -305,6 +305,19 @@ async def serve_dashboard():
     )
 
 
+@app.get("/favicon.ico")
+@app.get("/icon.svg")
+async def serve_favicon():
+    """站点图标（icon.svg，300B）。缺文件时 204，避免浏览器每次都 404。"""
+    project_root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
+    icon_path = os.path.join(project_root, "icon.svg")
+    if os.path.exists(icon_path):
+        return FileResponse(icon_path, media_type="image/svg+xml")
+    return Response(status_code=204)
+
+
 @app.get("/demo")
 async def serve_demo():
     """Demo 演示页面"""
@@ -1289,6 +1302,21 @@ async def export_project_api(
         )
 
     def _gate_and_export() -> Dict[str, Any]:
+        # 发布门禁 -1：打包修复（上线件补齐）。现行 code_generator 流水线不产
+        # export_presets.cfg / icon.png / assets/sfx，基线检查会全额误判；
+        # 这里幂等补全（同时修复历史项目），缺什么仍由基线检查如实报告。
+        try:
+            from src.engine.godot.packaging_kit import (
+                ensure_release_packaging,
+                repair_legacy_project,
+            )
+
+            ensure_release_packaging(project_path)
+            # 历史项目就地修复：补脚本/重建零挂载场景/注入输入映射
+            # （旧结构项目缺这些必挂基线，缺什么仍由基线检查如实报告）
+            repair_legacy_project(project_path)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("release_gate.packaging_repair_failed", error=str(e))
         # 发布门禁 0：gd-guard 脚本安检（Rust 闸门，拦危险 API；二进制缺失则跳过）
         from src.engine.godot.gd_guard import scan_project
 

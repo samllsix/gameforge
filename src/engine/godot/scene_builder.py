@@ -61,6 +61,64 @@ PRIMITIVE_TO_GODOT = {
 }
 
 
+def ensure_hud_layer(tscn_text: str, ui_script_path: str) -> str:
+    """确保场景里有 HUD 层：CanvasLayer + ui_manager 脚本 + ScoreLabel/HealthLabel。
+
+    ui_manager.gd（extends CanvasLayer，@onready 取 $ScoreLabel/$HealthLabel）
+    没有挂载节点就是死代码——玩家看不到分数/血量。幂等：已有 CanvasLayer 或
+    已引用该脚本时原样返回；空文本直接返回。
+    """
+    if not tscn_text or not tscn_text.strip():
+        return tscn_text
+    if "CanvasLayer" in tscn_text or ui_script_path in tscn_text:
+        return tscn_text
+
+    import re
+
+    lines = tscn_text.split("\n")
+    header_idx = next((i for i, l in enumerate(lines) if l.startswith("[gd_scene")), None)
+    if header_idx is None:
+        return tscn_text
+
+    m = re.search(r"load_steps=(\d+)", lines[header_idx])
+    if m:
+        steps = int(m.group(1)) + 1
+        lines[header_idx] = lines[header_idx].replace(
+            f"load_steps={m.group(1)}", f"load_steps={steps}"
+        )
+    else:
+        lines[header_idx] = lines[header_idx].replace(
+            "format=3", f"load_steps=2 format=3", 1
+        )
+    ids = [int(x) for x in re.findall(r'\[ext_resource [^\]]*id="(\d+)"', tscn_text)]
+    new_id = str(max(ids) + 1) if ids else "1"
+    lines.insert(header_idx + 1, f'[ext_resource type="Script" path="{ui_script_path}" id="{new_id}"]')
+    lines.insert(header_idx + 2, "")
+
+    lines.extend([
+        '[node name="HUD" type="CanvasLayer" parent="."]',
+        f'script = ExtResource("{new_id}")',
+        "",
+        '[node name="ScoreLabel" type="Label" parent="HUD"]',
+        "offset_left = 16.0",
+        "offset_top = 12.0",
+        "offset_right = 260.0",
+        "offset_bottom = 44.0",
+        "theme_override_font_sizes/font_size = 24",
+        'text = "Score: 0"',
+        "",
+        '[node name="HealthLabel" type="Label" parent="HUD"]',
+        "offset_left = 16.0",
+        "offset_top = 44.0",
+        "offset_right = 260.0",
+        "offset_bottom = 76.0",
+        "theme_override_font_sizes/font_size = 20",
+        'text = "HP: 3"',
+        "",
+    ])
+    return "\n".join(lines)
+
+
 class GodotSceneBuilder:
     """Godot 场景构建器
 
@@ -180,6 +238,38 @@ class GodotSceneBuilder:
         s = re.sub(r'(?<!^)(?=[A-Z])', '_', comp_type).lower()
         s = s.replace("__", "_").strip("_")
         return s if s else ""
+
+    # autoload 单例脚本（game_manager.gd 等，project.godot [autoload] 已注册）：
+    # 挂到场景节点会产生第二个实例（Esc 被两个实例各处理一次等于没反应），
+    # 因此实体级/组件级挂载都跳过它们——场景里留个同名空节点无害。
+    _AUTOLOAD_SCRIPTS = {"res://scripts/game_manager.gd"}
+
+    @staticmethod
+    def _resolve_script(script_class: str) -> Optional[str]:
+        """脚本类名 → res:// 真实路径。
+
+        优先走 godot_templates 注册表（scripts/<sub>/<file>.gd，与 code_generator
+        产物一致）；未命中回退旧约定 scripts/{snake}.gd（由 sanitizer/基线检查
+        的 ext_resources 项兜底拦截不存在的引用）。
+        """
+        from src.agents.code_generator.godot_templates import resolve_script_path
+
+        resolved = resolve_script_path(script_class)
+        if resolved:
+            return None if resolved in GodotSceneBuilder._AUTOLOAD_SCRIPTS else resolved
+        snake = GodotSceneBuilder._component_to_script_name(script_class)
+        path = f"res://scripts/{snake}.gd" if snake else None
+        return None if path in GodotSceneBuilder._AUTOLOAD_SCRIPTS else path
+
+    # 角色 → 节点组。coin/enemy/hazard 模板靠 body.is_in_group("player")
+    # 判定收集/伤害，不加组 = 玩法死链（老 scene_to_godot 一直有，新构建器漏了）。
+    _ROLE_TO_GROUP: Dict[str, str] = {"player": "player", "enemy": "enemy"}
+
+    @classmethod
+    def _node_groups(cls, role: str) -> str:
+        """节点头里的 groups=[...] 片段（无组时返回空串）。"""
+        group = cls._ROLE_TO_GROUP.get((role or "").lower())
+        return f' groups=["{group}"]' if group else ""
 
     @staticmethod
     def _format_value(value: Any) -> str:
@@ -343,7 +433,7 @@ class GodotSceneBuilder:
         scale = obj.get("scale", [1, 1, 1])
 
         lines = [
-            f'[node name="{name}" type="{node_type}" parent="."]',
+            f'[node name="{name}" type="{node_type}" parent="."{self._node_groups(role)}]',
         ]
 
         # 变换 — Node 类型不支持 position/transform 属性
@@ -377,12 +467,21 @@ class GodotSceneBuilder:
                 continue
             if comp_type.lower() in _IGNORED_COMPONENTS:
                 continue
-            script_name = self._component_to_script_name(comp_type)
-            if script_name:
-                script_path = f"res://scripts/{script_name}.gd"
+            script_path = self._resolve_script(comp_type)
+            if script_path:
                 res_id = self._add_ext_resource(script_path, "Script")
                 lines.append(f'script = ExtResource("{res_id}")')
                 break
+
+        # 实体级 script 字段（SceneIR entities[].script，如 "PlayerController"）：
+        # 组件没挂上时按类名解析补挂，保证"场景声明了脚本就一定挂载"。
+        if not any(l.startswith("script = ExtResource") for l in lines):
+            entity_script = obj.get("script")
+            if entity_script:
+                script_path = self._resolve_script(str(entity_script))
+                if script_path:
+                    res_id = self._add_ext_resource(script_path, "Script")
+                    lines.append(f'script = ExtResource("{res_id}")')
 
         # 碰撞形状：作为子节点
         for comp in obj.get("components", []):

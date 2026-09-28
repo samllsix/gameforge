@@ -264,3 +264,69 @@ def test_required_components_carried_in_metadata():
     art = build_artifact("player", {}, task)
     assert art is not None
     assert art["metadata"]["required_components"] == ["CharacterBody2D", "Sprite2D"]
+
+
+# ---------------- 运行时安全：模板不得用 $ 硬查找场景节点 ----------------
+
+def test_templates_avoid_hard_dollar_node_lookup():
+    """模板渲染产物中不允许出现 $Node 查找。
+
+    Godot 4 的 $ 等价 get_node()，节点缺失会向 stderr 打 ERROR:，
+    runtime_smoke._parse_runtime_errors 会把它判为不可运行 → 发布门禁误杀。
+    必须用 get_node_or_null()。
+    """
+    from src.agents.code_generator.godot_templates import build_artifact, supported_kinds
+
+    for kind in supported_kinds():
+        art = build_artifact(kind, {}, _task(f"实现{kind}"))
+        assert art is not None, kind
+        # 剥离注释行后检查（注释里提到 $ 无害，节点查找才致命）
+        code = "\n".join(
+            line for line in art["content"].splitlines()
+            if not line.strip().startswith("#")
+        )
+        assert "$" not in code, f"{kind} 模板含 $ 硬查找: {code}"
+
+
+def test_templates_use_consistent_indentation():
+    """所有模板渲染产物必须缩进一致（全 space 或全 tab，不混用）。
+
+    GDScript 解析器对混用零容忍："Used tab character for indentation
+    instead of space as used before in the file" → 整个脚本 Parse Error。
+    2026-09-28 实测：player 模板 _physics_process 用 space、take_damage 用
+    tab，真实 Godot 冒烟直接判不可运行（文本基线检查发现不了）。
+    """
+    from src.agents.code_generator.godot_templates import build_artifact, supported_kinds
+
+    for kind in supported_kinds():
+        art = build_artifact(kind, {}, _task(f"实现{kind}"))
+        assert art is not None, kind
+        has_tab = any(
+            line.startswith("\t") for line in art["content"].splitlines()
+        )
+        has_space = any(
+            line.startswith(" ") for line in art["content"].splitlines()
+        )
+        assert not (has_tab and has_space), (
+            f"{kind} 模板混用 tab/space 缩进: {art['content']}"
+        )
+
+
+def test_player_template_forwards_damage_to_game_manager():
+    """玩家受伤应转交 GameManager（HP 环不断裂）。"""
+    from src.agents.code_generator.godot_templates import build_artifact
+    art = build_artifact("player", {}, _task("实现Player"))
+    assert art is not None
+    content = art["content"]
+    assert 'get_node_or_null("GameManager")' in content
+    assert "gm.take_damage(amount)" in content
+
+
+def test_coin_template_collects_via_game_manager():
+    """金币收集必须真实调用 GameManager.collect_coin（不能是空 pass 分支）。"""
+    from src.agents.code_generator.godot_templates import build_artifact
+    art = build_artifact("coin", {}, _task("金币"))
+    assert art is not None
+    content = art["content"]
+    assert "gm.collect_coin()" in content
+    assert "has_singleton" not in content  # 旧死代码分支必须移除
