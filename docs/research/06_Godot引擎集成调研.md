@@ -150,14 +150,16 @@ class GodotSession:
 
 | 编号 | 问题 | 严重度 | 状态 |
 |---|---|---|---|
-| M6-01 | **scene_generator 落盘回落 `os.getcwd()`，当前活跃的写穿仓库风险** | **高** | 未处理 |
-| M6-02 | WebSocket 8766 整套 378 行死代码 | 中 | 未处理 |
-| M6-03 | HTTP 8765 通路要求人肉开编辑器，headless 时代已无价值 | 中 | 未处理 |
-| M6-04 | 编辑器插件 + Python 客户端共 **1310 行**服务于此 | 中 | 未处理 |
-| M6-05 | `GODOT_PROJECT_PATH` 三值三错，是个陷阱变量 | 中 | 未处理 |
-| M6-06 | `editor_path` 解析复制 6 遍、`project_path` 解析 4 套 | 中 | 未处理 |
-| M6-07 | 引擎路径无自动发现，配置门槛高（macOS 要填到 .app 内） | 低 | 未处理 |
-| M6-08 | 渲染进程真实执行项目代码（与 M5-03 同源，汇总应合并） | **高** | 未处理 |
+| M6-01 | **scene_generator 落盘回落 `os.getcwd()`，当前活跃的写穿仓库风险** | **高** | ✅ 已修（期一·项1）。`scene_generator/__init__.py:94-110` 明确禁止回落 `GODOT_PROJECT_PATH`/`os.getcwd()`，改走 `paths.resolve_project_id(state)` + `paths.ensure_project_dir(project_id)` |
+| M6-02 | WebSocket 8766 整套 378 行死代码 | 中 | ✅ 已修（期一·项2）。`src/engine/godot/` 下已无 `godot_ws_client.py` |
+| M6-03 | HTTP 8765 通路要求人肉开编辑器，headless 时代已无价值 | 中 | ✅ 已修（期一·项2）。`src/engine/godot/` 下已无 `godot_http_client.py`；`workflow.py:780-819` 编译只走 headless 一条路 |
+| M6-04 | 编辑器插件 + Python 客户端共 **1310 行**服务于此 | 中 | ✅ 已修（期一·项2）。插件侧 `plugin.gd`/`http_server.gd`/`websocket_client.gd`/`ui_panel.gd` 已删（commit 记录 -1310 行）；6 个 headless 依赖的 `.gd` 按 §2.1 清单保留 |
+| M6-05 | `GODOT_PROJECT_PATH` 三值三错，是个陷阱变量 | 中 | ✅ 已修（期一·项3）。`scene_generator` 已禁用该变量回落；`config/config.yaml` 亦无 `godot.project_path` 残留 |
+| M6-06 | `editor_path` 解析复制 6 遍、`project_path` 解析 4 套 | 中 | ✅ 已修（期一·项3）。新建 `src/engine/godot/session.py`，`GodotSession.executable()/project_dir()/env()` 单点收口 |
+| M6-07 | 引擎路径无自动发现，配置门槛高（macOS 要填到 .app 内） | 低 | ✅ 已修（期一·项3）。`session.py` 的 `executable()` 含常见安装位置自动发现 |
+| M6-08 | 渲染进程真实执行项目代码（与 M5-03 同源，汇总应合并） | **高** | ✅ 已修（期一·项4，与 M5-03 同一处改动）。预览端点接闸门，见 `api/main.py:1046-1059` |
+
+> **状态核对说明（期一代码走查后回填）**：本文档状态列原停留在调研当时（全部"未处理"）。M6 全部 8 项已修，是六篇中完成度最高的一篇。
 
 ## 6. 串联的收益
 
@@ -172,19 +174,22 @@ class GodotSession:
 ## 附：验证方式
 
 ```bash
-# M6-01：scene_generator 的 cwd 回落（当前活跃）
-sed -n '92,102p' src/agents/scene_generator/__init__.py
+# ── 以下命令的预期结果已按"期一·项1~项4 后"的代码订正 ──
+# M6-01：scene_generator 的 cwd 回落已禁用（原为"当前活跃"）
+sed -n '92,112p' src/agents/scene_generator/__init__.py
 
-# M6-06：重复的解析逻辑
+# M6-06：重复的解析逻辑已收口到 session.py
 grep -rn 'GODOT_PROJECT_PATH\|get("editor_path"' src/ --include=*.py
+grep -n "def executable\|def project_dir\|def env" src/engine/godot/session.py
 
-# M6-02：WS 客户端零调用方
-grep -rn "GodotWSClient\|godot_ws_client" src/ --include=*.py | grep -v "godot_ws_client.py:"
+# M6-02/M6-03：WS/HTTP 客户端已删（应无命中）
+grep -rn "GodotWSClient\|godot_ws_client" src/ --include=*.py
+grep -rn "GodotHTTPClient\|godot_http_client" src/ --include=*.py
 
-# M6-03：8765 HTTP 的调用方
-grep -rn "GodotHTTPClient" src/ --include=*.py | grep -v "godot_http_client.py:"
-
-# 串联后应满足的契约
+# 串联后应满足的契约（现已满足）
 grep -rn "GODOT_PROJECT_PATH" src/ config/ .env.example   # 目标：为空
 grep -rn '"projects"' src/ --include=*.py | grep -v "core/paths.py"   # 目标：为空
+
+# 期一新增的回归测试
+.venv/bin/python -m pytest tests/unit/test_godot_session.py tests/unit/test_core_paths.py -q
 ```

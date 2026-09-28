@@ -113,13 +113,15 @@ run_pipeline()  ← src/agents/code_generator/__init__.py:962
 
 | 编号 | 问题 | 严重度 | 状态 |
 |---|---|---|---|
-| M2-01 | `OrchestratorAgent` 实例化但从未调用，派活逻辑 duplicated 在 workflow | **高** | 未处理 |
-| M2-02 | `ui_generator`（759 行 + 474 行工具 + 700 行测试）与 `audio_generator`（404 行）零接线 | **高** | 未处理 |
-| M2-03 | 5 个审核角色折叠进 code_generator，无独立配置/故障隔离/可观测性 | **高** | 未处理 |
-| M2-04 | workflow 直接调 `fix_code()` 5 处，破坏分层抽象 | 中 | 未处理 |
-| M2-05 | workflow 扛了 8 类执行活（扫描/冒烟/试玩/构建/后处理/配方/沙箱） | 中 | 未处理 |
-| M2-06 | `scene_generator` 走图外并行，绕过 leader 任务分发 | 中 | 未处理 |
-| M2-07 | code_generator 1319 行，是全项目第二大文件 | 中 | 未处理（M2-03 的后果） |
+| M2-01 | `OrchestratorAgent` 实例化但从未调用，派活逻辑 duplicated 在 workflow | **高** | ✅ 已修（期一·项6）。`workflow.py:545` `return await self.orchestrator.execute(state)`；`:541` 注释说明重复实现已删 |
+| M2-02 | `ui_generator`（759 行 + 474 行工具 + 700 行测试）与 `audio_generator`（404 行）零接线 | **高** | ✅ 已修（期二·项2 + 收尾）。`workflow.py:20,28,94,95` 导入实例化，`:399-402` 按 type 分派；产物真实落盘（`ui_generator:681-707` 写 `.tscn`/`.gd`，`audio_generator:346-374,416` 写音频字节 + import 配置） |
+| M2-03 | 5 个审核角色折叠进 code_generator，无独立配置/故障隔离/可观测性 | **高** | ✅ 已修（期二·项3）。`src/agents/` 下 `code_reviewer`/`refactor`/`test_generator`/`main_reviewer`/`debugger` 五目录独立；`code_generator:128-132` 实例化、`:813-847` 委托；`AgentType` 6→11 值 |
+| M2-04 | workflow 直接调 `fix_code()` 5 处，破坏分层抽象 | 中 | ✅ 已修（期二·项3）。`fix_code` 已无调用方；改为 `DebuggerAgent.submit_feedback(state, error_log, source=...)`，workflow 4 处（`:195,935,1026,1146`）+ code_generator 1 处（`:841`），来源与尝试次数记入修复历史 |
+| M2-05 | workflow 扛了 8 类执行活（扫描/冒烟/试玩/构建/后处理/配方/沙箱） | 中 | ❌ **未修**。`workflow.py` 现 **1956 行**（调研时 1972 行），8 类执行活一行未下沉。这是期一/期二唯一完全没启动的项 |
+| M2-06 | `scene_generator` 走图外并行，绕过 leader 任务分发 | 中 | ✅ 已修（期二·项4）。`workflow.py:403-405` scene 任务走 `_run_scene_task` 图内分发；全文件已无 `asyncio.create_task`；`_run_scene_generation` 仅被 `:434` 调用 |
+| M2-07 | code_generator 1319 行，是全项目第二大文件 | 中 | ✅ 已修（期二·项3）。现 **879 行**（-440 行 / -33%），模板逻辑拆至 `godot_templates.py` |
+
+> **状态核对说明（期一+期二代码走查后回填）**：本文档状态列原停留在调研当时（全部"未处理"）。上表已按当前代码逐条核对订正，标注格式：✅ 已修 / ⚠️ 部分 / ❌ 未修。
 
 ## 5. 改造建议
 
@@ -144,22 +146,27 @@ run_pipeline()  ← src/agents/code_generator/__init__.py:962
 ## 附：验证方式
 
 ```bash
-# M2-01：orchestrator 只有实例化、没有 execute
+# ── 以下命令的预期结果已按"期一+期二后"的代码订正 ──
+# M2-01：orchestrator 现在有真实 execute 调用（原为"只有实例化"）
 grep -n "self.orchestrator" src/core/graph/workflow.py
 
-# M2-02：两个专家零接线（应为空）
+# M2-02：两个专家现在有真实接线（原为"应为空"）
 grep -rn "ui_generator\|audio_generator" src/core/graph/workflow.py
 
-# M2-04：fix_code 被调 5 处
-grep -n "fix_code(" src/core/graph/workflow.py
+# M2-04：fix_code 应无调用方；统一走 submit_feedback
+grep -rn "fix_code(" src/ ; grep -rn "submit_feedback" src/
 
-# M2-03：5 个折叠角色的位置
-grep -n "async def _\(review\|refactor\|generate_tests\|final_check\)\|async def fix_code" \
+# M2-03：5 个折叠角色已独立成 Agent（原为 code_generator 内部方法）
+ls src/agents/ | grep -E "code_reviewer|refactor|test_generator|main_reviewer|debugger"
+grep -n "self\.\(reviewer\|refactor_agent\|test_generator\|main_reviewer\|debugger\)" \
   src/agents/code_generator/__init__.py
 
-# M2-07：code_generator 规模
+# M2-07：code_generator 规模（原 1319 行 → 现 879 行）
 wc -l src/agents/code_generator/__init__.py
 
-# Agent 编制总览
-ls src/agents/; grep -n "class AgentType" -A 10 src/core/state/game_state.py
+# Agent 编制总览（AgentType 原 6 值 → 现 11 值）
+ls src/agents/; grep -n "class AgentType" -A 20 src/core/state/game_state.py
+
+# M2-05（未修）：workflow 仍扛 8 类执行活
+wc -l src/core/graph/workflow.py
 ```

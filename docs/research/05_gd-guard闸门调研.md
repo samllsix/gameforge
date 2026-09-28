@@ -113,15 +113,17 @@ export 端点（api/main.py:1222）
 
 | 编号 | 问题 | 严重度 | 状态 |
 |---|---|---|---|
-| M5-01 | 子串匹配可被拼串/跨行轻易绕过，能力上限锁死 | **高** | 未处理 |
-| M5-02 | 失败开放且**失效完全静默**（实测：跨平台命名 bug 曾让闸门长期静默失效） | **高** | 未处理 |
-| M5-03 | **预览端点不过闸门**，却是唯一真实代码执行面（GET 即可触发） | **高** | 未处理 |
-| M5-04 | 黑名单有遗漏（`Expression` 动态求值、`Object.call`、`get_method_list` 未拦） | 中 | 未处理 |
-| M5-05 | 每行只报一条（`break`），同行多个危险 API 会漏到下一轮 | 中 | 未处理 |
-| M5-06 | 双份黑名单无同步机制，已漂移（Python 提示词缺 `ClassDB.instantiate`） | 中 | 未处理 |
-| M5-07 | 本地 `cargo build` 负担 + 跨平台命名差异 | 中 | 未处理 |
-| M5-08 | 扫的是磁盘项目，与"内存里刚生成的代码"存在窗口 | 低 | 未处理 |
-| M5-09 | 沙箱 merge 回主线前不过闸门 | 低 | 未处理 |
+| M5-01 | 子串匹配可被拼串/跨行轻易绕过，能力上限锁死 | **高** | ❌ 未修。`tools/gd-guard/src/main.rs` 仍无常量折叠 / 跨行拼接检测 |
+| M5-02 | 失败开放且**失效完全静默**（实测：跨平台命名 bug 曾让闸门长期静默失效） | **高** | ✅ 已修（期一·项5）。`api/main.py:158-179` 启动探测写入 `app.state.gd_guard_status` + `warning` 日志；`:414-427` `/health` 暴露 `gd_guard_available` / `gd_guard_binary`；`gd_guard.py:39-50` 双平台文件名都找 |
+| M5-03 | **预览端点不过闸门**，却是唯一真实代码执行面（GET 即可触发） | **高** | ✅ 已修（期一·项4）。`api/main.py:1046-1059` 在 `write_project` 之后、起 Godot 子进程之前插入 `scan_project()`，block 返回 403 |
+| M5-04 | 黑名单有遗漏（`Expression` 动态求值、`Object.call`、`get_method_list` 未拦） | 中 | ⚠️ **部分**。Rust 侧已补 `ClassDB.instantiate`（`main.rs:43`）；但 `Expression` / `Object.call` / `get_method_list` 仍未拦，且 Python 侧 `DANGEROUS_APIS` 也没有这条 |
+| M5-05 | 每行只报一条（`break`），同行多个危险 API 会漏到下一轮 | 中 | ❌ 未修。`main.rs:134` 仍有 `break;` |
+| M5-06 | 双份黑名单无同步机制，已漂移（Python 提示词缺 `ClassDB.instantiate`） | 中 | ❌ 未修。漂移仍在：Rust `main.rs:43` 有 `ClassDB.instantiate`，Python `gd_guard.py:28-35` 的 `DANGEROUS_APIS` 没有；且无"两边一致"的单测 |
+| M5-07 | 本地 `cargo build` 负担 + 跨平台命名差异 | 中 | ⚠️ **部分**。`find_guard()` 已改为"CI 预编译 `bin/` 优先 → 本地 `target/` → PATH"（`gd_guard.py:53-59` 平台目录映射）；但 **`tools/gd-guard/bin/` 目录在仓库中不存在**，CI 预编译产物未落地，跨平台仍需本地 cargo build |
+| M5-08 | 扫的是磁盘项目，与"内存里刚生成的代码"存在窗口 | 低 | ❌ 未修 |
+| M5-09 | 沙箱 merge 回主线前不过闸门 | 低 | ✅ 已修（期一·项4）。`test_sandbox_platform.py:290-312` 覆盖 merge 前扫描 |
+
+> **状态核对说明（期一代码走查后回填）**：本文档状态列原停留在调研当时。M5-02/03/09 已修；M5-04/07 部分；M5-01/05/06/08 未修。**第四节"修改策略"的第三步（提升检测能力）整体未启动。**
 
 ---
 
@@ -161,17 +163,23 @@ export 端点（api/main.py:1222）
 ## 附：验证方式
 
 ```bash
-# 五类规则位置
-sed -n '21,47p' tools/gd-guard/src/main.rs          # 黑名单
+# ── 以下命令的预期结果已按"期一·项4/项5 后"的代码订正 ──
+sed -n '21,47p' tools/gd-guard/src/main.rs          # 黑名单（现已含 ClassDB.instantiate）
 sed -n '154,175p' tools/gd-guard/src/main.rs        # tscn 路径逃逸
 sed -n '244,275p' tools/gd-guard/src/main.rs        # autoload 校验
 
-# M5-06：双份黑名单漂移
+# M5-06：双份黑名单漂移 —— 仍存在（Rust 有 ClassDB.instantiate，Python 没有）
 diff <(sed -n '21,47p' tools/gd-guard/src/main.rs | grep -oE '"[A-Za-z.]+"' | tr -d '"' | sort) \
      <(.venv/bin/python -c "from src.engine.godot.gd_guard import DANGEROUS_APIS; [print(a) for a in sorted(DANGEROUS_APIS)]")
 
-# M5-03：预览端点不过闸门
-grep -n "gd_guard" src/api/main.py    # 只有 :1222 一处（导出门禁）
+# M5-03：预览端点现已过闸门（原为"只有 :1222 一处"）
+grep -n "gd_guard" src/api/main.py
+
+# M5-02：/health 暴露闸门可用性
+curl -s http://127.0.0.1:8000/health | python -m json.tool | grep gd_guard
+
+# M5-05：每行仍只报一条（未修）
+grep -n "break;" tools/gd-guard/src/main.rs
 
 # 手动触发一次（需先 tools/gd-guard/bin/ 或本地 cargo build）
 ./tools/gd-guard/target/release/gd-guard scan projects/demo_jump_v2
