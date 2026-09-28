@@ -268,6 +268,17 @@ class SceneGeneratorAgent(BaseAgent):
 }}
 ```
 
+## 实体可选视觉字段（M4-03，拿不准就省略）
+entities 里每个对象**可以**再带以下 4 个可选字段，用于表达视觉意图：
+- `color`: 颜色名（中文或英文，如 "暗红" / "dark_red" / "#8B0000"）
+- `size`: 尺寸档位 "small" | "medium" | "large" | "huge"
+- `sprite`: 贴图内容关键词（英文短词，如 "ghost" / "oak_tree" / "gold_coin"）
+- `animation`: 动画意图 "none" | "bob" | "run" | "spin" | "float" | "pulse" | "flicker"
+
+这些是**意图**不是精确值：只描述"这个实体大概长什么样"，不要输出坐标、RGBA 数组、
+像素尺寸等精确数值。视觉细节由后端规则层决定。同 role 的实体可以用不同 color/size
+做出区分（例如一大一小两只敌人）。
+
 ## script 字段说明
 - script 字段应为控制器类名（如 "PlayerController", "EnemyController", "ScoreManager"），不是实体名
 - 静态物体（ground, platform, decoration, boundary）不需要 script，请省略该字段

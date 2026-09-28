@@ -133,3 +133,7 @@ icon.svg
 
 # Godot 为脚本生成的 UID 缓存（headless 测试等会随手生成，勿提交）
 scripts/_gf_*.gd.uid
+
+# 全量回归输出与 Windows 重定向产物（勿提交）
+.pytest_full*.txt
+NUL

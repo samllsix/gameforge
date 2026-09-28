@@ -568,6 +568,12 @@ def forge_assets(
 
         prompts: Dict[str, str] = {}
         entities = list(getattr(scene_ir, "entities", []) or [])
+        # M4-03：IR 的贴图意图 → 槽位提示词纠偏（见 scene_intent.role_intents）。
+        # 只做「关键词包含」式的轻量追加，不做精确查找——自由文本可能是
+        # 任何内容，精确匹配失败会直接丢掉整张素材生成。
+        from src.engine.godot.scene_intent import normalize_sprite_hint, role_intents
+
+        _intents = role_intents(entities)
         for key in _SPEC:
             base = (art_prompts or {}).get(key) or _SPEC[key]["prompt"]
             role_map = {"player": "player", "enemy": "enemy", "npc": "npc", "decoration": "decoration"}
@@ -579,6 +585,11 @@ def forge_assets(
                     prompts[key] = base
             else:
                 prompts[key] = base
+            # M4-03：把 IR 声明的贴图意图并进提示词。plan_art 已产出时也追加，
+            # 因为 art_prompts 来自主题包、不知道具体实体长什么样。
+            hint = normalize_sprite_hint(_intents.get(role_map.get(key, ""), {}).get("sprite"))
+            if hint and hint.lower() not in prompts[key].lower():
+                prompts[key] = f"{prompts[key]}, {hint}"
 
         # P1 风格漏斗上下文：相机/调色按场景解析一次，9 个槽位共用。
         # palette_base 与像素化量化（_theme_palette）同源同解析，

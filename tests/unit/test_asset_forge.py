@@ -146,6 +146,43 @@ def test_forge_wires_plan_art_and_style_ctx(monkeypatch, tmp_path):
     assert style_ctx["camera"] == "2d_side_view"
 
 
+def test_forge_appends_sprite_intent_to_slot_prompt(monkeypatch, tmp_path):
+    """M4-03：IR 声明的 sprite 意图追加到对应槽位提示词。
+
+    只做关键词包含式追加（不替换、不精确匹配），plan_art 已产出时也追加——
+    主题包不知道具体实体长什么样。无意图时提示词逐字不变。
+    """
+    import src.engine.godot.character_anim as character_anim
+    from src.agents.scene_ir import EntityIR, SceneIR
+    from src.engine.godot import asset_forge
+
+    monkeypatch.setenv("GAMEFORGE_ASSETS_ENABLED", "1")
+    monkeypatch.setenv("GAMEFORGE_SMART_PROMPTS", "0")
+    monkeypatch.setattr(asset_forge, "_providers_available", lambda: True)
+    monkeypatch.setattr(character_anim, "build_player_animations", lambda *a, **k: {"ok": False})
+
+    seen = {}
+
+    def fake_generate_one(key, project_path, timeout, prompt=None, pixel_ctx=None, style_ctx=None,
+                          reference_paths=None, out_key="", same_subject=False):
+        seen[out_key or key] = prompt
+        return "res://assets/gen/" + (out_key or key) + ".png"
+
+    monkeypatch.setattr(asset_forge, "_generate_one", fake_generate_one)
+
+    base = default_scene_ir(theme="farm", genre="platformer")
+    base.entities = [
+        e for e in base.entities if e.role != "enemy"
+    ] + [
+        EntityIR(name="Ghost", role="enemy", count=1, sprite="ghost"),
+    ]
+    asset_forge.forge_assets(base, str(tmp_path))
+
+    assert "ghost" in seen["enemy"].lower()
+    # 无 sprite 意图的槽位不受影响
+    assert "ghost" not in seen["player"].lower()
+
+
 def test_forge_two_wave_i2i_anchor_and_variants(monkeypatch, tmp_path):
     """P3/P4：npc 以 player.png 为参考图走第二波（anchor 模式）；
     敌人变体以 enemy.png 为参考图、edit 模式；player 必须先于 npc 落盘。"""

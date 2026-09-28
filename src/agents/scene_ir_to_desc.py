@@ -199,35 +199,48 @@ def _build_scene_object(
 ) -> SceneObject:
     name = entity.name if entity.count == 1 else f"{entity.name}{instance_idx + 1}"
     obj_type = _ROLE_TO_TYPE.get(entity.role, "Node2D")
-    scale = list(_ROLE_TO_SCALE.get(entity.role, [1, 1, 1]))
+
+    # ── M4-03：尺寸意图 ──
+    # 倍率必须同时作用于 scale 与碰撞体，否则视觉与物理脱节
+    # （只看 scale 会得到"看起来变大但撞不到"的实体）。
+    mult = entity.size_multiplier
+    scale = [v * mult for v in _ROLE_TO_SCALE.get(entity.role, [1, 1, 1])]
 
     if entity.role == "ground" and "2d" in camera_mode:
-        scale = [20, 0.5, 1]
+        scale = [20 * mult, 0.5 * mult, 1]
 
     components: List[ComponentSpec] = []
     for comp_type in _ROLE_TO_COMPONENTS.get(entity.role, []):
         props: Dict[str, str] = {}
         if comp_type == "BoxCollision":
             if entity.role == "ground":
-                props = {"size": [20, 1]}
+                props = {"size": [20 * mult, 1 * mult]}
             elif entity.role == "pickup":
-                props = {"size": [0.5, 0.5], "isTrigger": "true"}
+                props = {"size": [0.5 * mult, 0.5 * mult], "isTrigger": "true"}
             elif entity.role == "platform":
-                props = {"size": [4, 0.5]}
+                props = {"size": [4 * mult, 0.5 * mult]}
             else:
-                props = {"size": [1, 1]}
+                props = {"size": [1 * mult, 1 * mult]}
         components.append(ComponentSpec(type=comp_type, properties=props))
 
     # 自定义脚本
     if entity.script:
         components.append(ComponentSpec(type=entity.script, properties={}))
 
-    # 颜色
+    # 颜色：M4-03 视觉意图优先，无法解析时回退 role 默认色
     color_key = _ROLE_TO_COLOR.get(entity.role)
     color = list(palette.get(color_key, palette.get("default", [1, 1, 1, 1])))
+    intent_rgba = entity.color_rgba
+    if intent_rgba is not None:
+        color = intent_rgba
 
     # Tag
     tag = _ROLE_TO_TAG.get(entity.role, "")
+
+    # M4-03：贴图意图。出口字段 SceneObject.sprite 早已存在但此前无人写；
+    # 注意这只是「意图」透出，真正生效靠 asset_forge 的槽位/keyword 纠偏
+    # （scene_to_godot 的纹理来自 assets dict 的固定槽位键，不读这个字符串）。
+    sprite = (str(entity.sprite).strip() or None) if entity.sprite else None
 
     return SceneObject(
         name=name,
@@ -240,6 +253,7 @@ def _build_scene_object(
         layer=0,
         is_static=entity.role in ("ground", "platform", "decoration", "boundary"),
         color=color,
+        sprite=sprite,
         components=components,
     )
 
