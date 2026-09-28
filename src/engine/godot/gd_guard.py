@@ -21,17 +21,26 @@ import structlog
 
 logger = structlog.get_logger()
 
-_GUARD_NAME = "gd-guard.exe"
-
-# 危险 API 黑名单（与 tools/gd-guard/src/main.rs 的 BLOCK_PATTERNS 保持同步；
-# 供代码生成提示词使用——生成时禁用，比生成后拦截便宜一个数量级）
+# 危险 API 黑名单。**单一事实源是 Rust 侧 tools/gd-guard/src/main.rs 的
+# BLOCK_PATTERNS**（真正执行拦截的那一份）；此处是它的 Python 镜像，仅供代码
+# 生成提示词使用——生成时就告诉 LLM 别用，比生成后拦截便宜一个数量级。
+# 两侧必须逐项一致，由 tests/unit/test_gd_guard_blacklist_sync.py 断言（改一侧
+# 必须同步另一侧，否则测试红）。
+# 顺序刻意与 BLOCK_PATTERNS 保持一致，方便肉眼 diff。
 DANGEROUS_APIS = [
+    # 执行
     "OS.execute", "OS.create_process", "OS.shell_open",
-    "FileAccess", "DirAccess", "ResourceSaver.save",
+    # 文件
+    "FileAccess", "DirAccess", "FileAccess.open_encrypted", "ResourceSaver.save",
+    # 网络
     "TCPServer", "StreamPeerTCP", "UDPServer", "PacketPeerUDP", "PacketPeerStream",
     "HTTPRequest", "HTTPClient", "WebSocketPeer", "WebSocketMultiplayerPeer",
+    # 联机
     "ENetMultiplayerPeer", "MultiplayerAPI", "SceneMultiplayer",
+    # Web 逃逸 / 运行时反射 / 引擎探针
     "JavaScriptBridge",
+    "ClassDB.class_call_static", "ClassDB.instantiate",
+    "Performance.get_monitor", "Engine.get_frames()",
 ]
 _repo_root = Path(__file__).resolve().parents[3]
 

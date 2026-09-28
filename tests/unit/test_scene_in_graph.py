@@ -11,7 +11,7 @@ create_task 并行跑，跑完再把 scene_* 字段从外层 dict 合并回图�
 3. scene 失败 → 任务标 failed 而不是 completed
 4. planner 总是创建 scene 任务（与 documentation 任务同理），保证每条
    计划都有场景生成驱动
-5. _post_process 不再等待图外场景任务（scene_task=None）
+5. _post_process 已无 scene_task 参数（图外并行时代的收口逻辑与死分支一并删除）
 """
 import asyncio
 
@@ -181,9 +181,17 @@ class TestPlannerAlwaysCreatesSceneTask:
         assert types.count("scene") == 1 and types.count("audio") == 1
 
 
-class TestPostProcessWithoutSceneTask:
-    def test_none_scene_task_skips_wait(self, monkeypatch):
-        """图内分发后 _post_process 不再有图外场景任务可等（scene_task=None）。"""
+class TestPostProcessSceneTaskRemoved:
+    def test_post_process_takes_no_scene_task(self):
+        """图内分发后不存在图外场景任务，_post_process 不应再有 scene_task 参数。"""
+        import inspect
+
+        params = inspect.signature(GameDevWorkflow._post_process).parameters
+        assert "scene_task" not in params, "死参数 scene_task 应已删除"
+        assert list(params) == ["self", "state", "event_callback"]
+
+    def test_post_process_runs_without_scene_task(self, monkeypatch):
+        """只传 state 即可正常跑完，且不会把 scene_status 误标成 error。"""
         wf = GameDevWorkflow(_minimal_cfg())
         wf._sanitize_scene_scripts = lambda state: None
         wf._add_project_artifacts = lambda state: None
@@ -196,9 +204,8 @@ class TestPostProcessWithoutSceneTask:
         )())
 
         state = {"code_generated": {}, "task_plan": [], "project_context": {}}
-        # 不炸即通过（旧实现 await None 会走 except 分支把 scene_status 改成 error）
-        asyncio.run(wf._post_process(state, None))
-        assert state.get("scene_status") != "error", "None 不得被当成场景任务失败"
+        asyncio.run(wf._post_process(state))
+        assert state.get("scene_status") != "error", "无 scene_task 时不得被当成场景任务失败"
 
 
 class TestSceneEventReplay:

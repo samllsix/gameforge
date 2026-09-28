@@ -28,7 +28,7 @@ GameForge 是一个基于 **Multi-Agent 架构** 的 Godot 游戏研发 AI 工�
 - **Headless 编译校验**：Godot headless 模式自动校验脚本编译与场景完整性
 - **Playtest 输入回放**：声明式动作脚本驱动真实玩家操作 + 进程内抓帧，"编译通过 ≠ 可玩"
 - **VLM 视觉审查**：playtest 截图交给多模态模型按失败模式清单打分，高严重度问题触发修复闭环
-- **安全闸门 gd-guard**：扫描生成脚本中的危险/禁止 API，拦截前先做一轮反馈重写
+- **危险 API 静态闸门 gd-guard**：扫描生成脚本中的危险/禁止 API 调用（执行 / 文件 / 网络 / 联机 / 运行时反射类），拦截前先做一轮反馈重写。这是一个**防误用级别的静态闸门，不提供安全保证**；扫描器不可用时按失败开放处理，但会在 `/health` 中显式暴露，不静默
 - **优雅降级**：LLM API 不可用时自动降级到模板生成，保证流程不中断；`GAMEFORGE_LLM_STUB=1` 可全链路离线冒烟
 - **Web 界面**：内置 FastAPI + SSE 流式界面，实时查看 Agent 执行进度；支持预览帧、Web 构建、沙箱任务
 - **量化评测**：产物级评测体系（运行时冒烟、playtest 证据、视觉审查、项目完整性 → `eval/summary.json`）
@@ -526,7 +526,7 @@ GameForge 在依赖服务不可用时自动降级，保证生成流程不中断�
 | LLM stub 模式 | `GAMEFORGE_LLM_STUB=1` | 全部 LLM 调用立即拒绝，走确定性模板 |
 | Godot HTTP 不可用 | 端口 8765 无响应 | 直接写入 `.tscn` 文件到磁盘 |
 | 脚本缺失 | 场景引用的 `.gd` 不存在 | 自动生成桩脚本 (script_stub) |
-| gd-guard 异常 | 扫描器不可用 | 失败开放，不阻塞主流程 |
+| gd-guard 异常 | 扫描器不可用 | 失败开放，不阻塞主流程；但通过 `/health` 显式暴露，不静默 |
 | 向量库未安装 | Qdrant 连接失败 | 禁用向量检索功能 |
 | Redis 未安装 | Redis 连接失败 | 禁用 LLM 结果缓存 |
 | Prometheus 未安装 | prometheus-client 缺失 | 禁用指标功能 |
@@ -560,7 +560,7 @@ pytest --cov=src --cov-report=html
 - [x] Godot headless 编译校验
 - [x] Playtest 输入回放 + 帧证据
 - [x] VLM 视觉审查（可选开关）
-- [x] gd-guard 安全闸门
+- [x] gd-guard 危险 API 静态闸门（防误用级别，不提供安全保证；不可用时 /health 显式暴露）
 - [x] Godot 编辑器插件 (HTTP + WebSocket)
 - [x] 量化评测体系
 - [x] MCP 工具服务器（image/engine/asset/knowledge/test）

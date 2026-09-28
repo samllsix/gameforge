@@ -189,7 +189,7 @@ class TestEntryBehaviorPreserved:
         seen = []
         post_calls = []
 
-        async def _post(state, scene_task, event_callback=None):
+        async def _post(state, event_callback=None):
             post_calls.append(True)
 
         wf._post_process = _post

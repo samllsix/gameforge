@@ -114,7 +114,7 @@ async def test_workflow_recipe_hit_skips_main_graph():
 
     called = {"post_process": False, "pipeline": False}
 
-    async def fake_post(state, scene_task, event_callback=None):
+    async def fake_post(state, event_callback=None):
         called["post_process"] = True
 
     async def fake_pipeline(state, event_callback=None):
@@ -146,7 +146,7 @@ async def test_workflow_recipe_miss_returns_none():
     _save_recipe_raw(wf.recipe_store, "2D平台跳跃 玩家")
     state = {"project_context": {"requirements": "塔防 建塔 敌人"}, "code_generated": {}, "warnings": []}
     # 未命中：不应触发 post_process
-    async def fake_post(state, scene_task, event_callback=None):
+    async def fake_post(state, event_callback=None):
         raise AssertionError("不应进入后处理")
     wf._post_process = fake_post
     result = await wf._run_recipe(state, None)

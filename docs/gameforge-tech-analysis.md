@@ -73,14 +73,20 @@ requirement_analyzer → game_designer → planner → orchestrator ⇄ code_gen
 
 **"并行场景生成"的真实实现**（这是最容易误解的一点）：
 
+> ⚠️ **本节描述的是 M2-06（期二·项4）之前的历史架构，现已不成立，仅作演进记录保留。**
+> 现状：场景生成已**归队图内分发**（`workflow.py` 的 `_code_generator_node` → `_run_scene_task`），
+> 全文件已无 `asyncio.create_task`；`_post_process` 不再有 `scene_task` 参数
+> （该参数与对应 `wait_for` 收口分支已于 2026-09-28 删除），"手工把 `scene_*` 合并回 `final_state`"
+> 的 hack 也已随归队消失。契约由 `tests/unit/test_scene_in_graph.py` 锁定。
+
 ```python
-# workflow.py:1656
+# 【历史代码，已删除】workflow.py:1656
 scene_task = asyncio.create_task(self._run_scene_generation(state, event_callback))
 ...
 async for event in self.graph.astream_events(state, version="v2", ...):  # :1670
 ```
 
-场景生成跑在**图外**，与图执行同时进行。收口在 `_post_process` 的 `asyncio.wait_for(scene_task, timeout=60)`（`:1355`）。因为场景任务写的是 ainvoke 之前的同一个 `state` dict，图返回后还要**手工把 `scene_*` 字段合并回 `final_state`**（`:1732-1738`），且代码注释专门解释了为什么不能用"键是否存在"来判断（初始值里已经有 `scene_status="pending"`）。
+历史形态下场景生成跑在**图外**，与图执行同时进行。收口在 `_post_process` 的 `asyncio.wait_for(scene_task, timeout=60)`。因为场景任务写的是 ainvoke 之前的同一个 `state` dict，图返回后还要**手工把 `scene_*` 字段合并回 `final_state`**，且代码注释专门解释了为什么不能用"键是否存在"来判断（初始值里已经有 `scene_status="pending"`）。
 
 ### 3.2 状态层：reducer 是多 Agent 不打架的关键
 

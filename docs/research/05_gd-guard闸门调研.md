@@ -116,14 +116,14 @@ export 端点（api/main.py:1222）
 | M5-01 | 子串匹配可被拼串/跨行轻易绕过，能力上限锁死 | **高** | ❌ 未修。`tools/gd-guard/src/main.rs` 仍无常量折叠 / 跨行拼接检测 |
 | M5-02 | 失败开放且**失效完全静默**（实测：跨平台命名 bug 曾让闸门长期静默失效） | **高** | ✅ 已修（期一·项5）。`api/main.py:158-179` 启动探测写入 `app.state.gd_guard_status` + `warning` 日志；`:414-427` `/health` 暴露 `gd_guard_available` / `gd_guard_binary`；`gd_guard.py:39-50` 双平台文件名都找 |
 | M5-03 | **预览端点不过闸门**，却是唯一真实代码执行面（GET 即可触发） | **高** | ✅ 已修（期一·项4）。`api/main.py:1046-1059` 在 `write_project` 之后、起 Godot 子进程之前插入 `scan_project()`，block 返回 403 |
-| M5-04 | 黑名单有遗漏（`Expression` 动态求值、`Object.call`、`get_method_list` 未拦） | 中 | ⚠️ **部分**。Rust 侧已补 `ClassDB.instantiate`（`main.rs:43`）；但 `Expression` / `Object.call` / `get_method_list` 仍未拦，且 Python 侧 `DANGEROUS_APIS` 也没有这条 |
+| M5-04 | 黑名单有遗漏（`Expression` 动态求值、`Object.call`、`get_method_list` 未拦） | 中 | ⚠️ **部分**。Rust 侧已补 `ClassDB.instantiate`（`main.rs:43`），Python 侧于 2026-09-28 补齐至与 Rust 完全一致（24 项）；但 `Expression` / `Object.call` / `get_method_list` **两侧仍未拦** |
 | M5-05 | 每行只报一条（`break`），同行多个危险 API 会漏到下一轮 | 中 | ❌ 未修。`main.rs:134` 仍有 `break;` |
-| M5-06 | 双份黑名单无同步机制，已漂移（Python 提示词缺 `ClassDB.instantiate`） | 中 | ❌ 未修。漂移仍在：Rust `main.rs:43` 有 `ClassDB.instantiate`，Python `gd_guard.py:28-35` 的 `DANGEROUS_APIS` 没有；且无"两边一致"的单测 |
+| M5-06 | 双份黑名单无同步机制，已漂移（Python 提示词缺 `ClassDB.instantiate`） | 中 | ✅ **已修（2026-09-28）**。Python `DANGEROUS_APIS` 已补齐 5 项（`FileAccess.open_encrypted` / `ClassDB.class_call_static` / `ClassDB.instantiate` / `Performance.get_monitor` / `Engine.get_frames()`）并与 Rust `BLOCK_PATTERNS` **逐项一致（24 项）**；新增 `tests/unit/test_gd_guard_blacklist_sync.py` 直接解析 `main.rs` 断言集合+顺序一致（含"解析异常保护"，漂移即红） |
 | M5-07 | 本地 `cargo build` 负担 + 跨平台命名差异 | 中 | ⚠️ **部分**。`find_guard()` 已改为"CI 预编译 `bin/` 优先 → 本地 `target/` → PATH"（`gd_guard.py:53-59` 平台目录映射）；但 **`tools/gd-guard/bin/` 目录在仓库中不存在**，CI 预编译产物未落地，跨平台仍需本地 cargo build |
 | M5-08 | 扫的是磁盘项目，与"内存里刚生成的代码"存在窗口 | 低 | ❌ 未修 |
 | M5-09 | 沙箱 merge 回主线前不过闸门 | 低 | ✅ 已修（期一·项4）。`test_sandbox_platform.py:290-312` 覆盖 merge 前扫描 |
 
-> **状态核对说明（期一代码走查后回填）**：本文档状态列原停留在调研当时。M5-02/03/09 已修；M5-04/07 部分；M5-01/05/06/08 未修。**第四节"修改策略"的第三步（提升检测能力）整体未启动。**
+> **状态核对说明（期一代码走查后回填，2026-09-28 二次回填）**：本文档状态列原停留在调研当时。M5-02/03/09 已修；M5-04/07 部分；**M5-06 已于 2026-09-28 补齐（同步单测落地）**；M5-01/05/08 仍未修。**第四节"修改策略"的第三步（提升检测能力）**仅 M5-06 一项完成，其余（M5-01/05/08、M5-04 的扩展）未启动。
 
 ---
 
@@ -144,12 +144,12 @@ export 端点（api/main.py:1222）
 
 - **M5-01 / M5-05**：去掉每行 `break`（改报所有命中）；增加常见变形检测——拼串常量折叠（`"OS." + "execute"`）、跨行拼接、十六进制/字符串构造
 - **M5-04**：补齐 `Expression`、`Object.call`、`call_group` 等反射与动态调用入口
-- **M5-06**：**黑名单改单一事实源**——以 Rust 的 `BLOCK_PATTERNS` 为准，构建时生成 Python 的 `DANGEROUS_APIS`（加一个单测断言两边一致）
+- **M5-06**：**黑名单改单一事实源**——以 Rust 的 `BLOCK_PATTERNS` 为准，构建时生成 Python 的 `DANGEROUS_APIS`（加一个单测断言两边一致）。✅ **2026-09-28 落地**：先补齐一致性 + 同步单测（`test_gd_guard_blacklist_sync.py` 解析 Rust 源码比对）；"构建时生成"这一更强的形态（真正消除第二份副本）仍可选做
 - **验收**：`cargo test` 新增绕过用例（拼串/跨行）必须 block；Python 单测断言黑名单与 Rust 同步
 
 ### 第四步：定位校准（文档/命名）
 
-- **2.3**：把 README/文档里的"安全闸门"改为"危险 API 静态闸门（防误用级别）"，明确它不防蓄意绕过
+- **2.3**：把 README/文档里的"安全闸门"改为"危险 API 静态闸门（防误用级别）"，明确它不防蓄意绕过。✅ **2026-09-28 完成**：README `:31` / `:529` / `:563` 三处已校准，降级表补注"通过 `/health` 显式暴露，不静默"
 - **M5-08**：扫描对象改为"落盘后的项目 + 内存中待落盘代码"都过一遍（或统一为落盘前扫描）
 - **验收**：文档不再宣称它提供安全保证
 

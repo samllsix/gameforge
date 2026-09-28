@@ -1532,25 +1532,13 @@ class GameDevWorkflow:
             "message_bus": [],
         }
 
-    async def _post_process(self, state: GameDevState, scene_task, event_callback=None):
+    async def _post_process(self, state: GameDevState, event_callback=None):
         """后处理：校验、生成产物、保存记忆
 
-        M2-06：scene 任务归队图内分发后不再有图外并行场景任务，scene_task
-        参数保留兼容（None 表示无需等待）。
+        M2-06：scene 任务已归队图内分发，不存在"图外并行场景任务"，
+        原先用于收口的 scene_task 参数（唯一值恒为 None，分支永不可达）
+        一并删除。
         """
-        # 等待场景生成完成（图外并行时代的遗留路径；归队后传 None）
-        if scene_task is not None:
-            try:
-                await asyncio.wait_for(scene_task, timeout=60)
-            except TimeoutError:
-                state["scene_status"] = "error"
-                state["scene_error"] = "Scene generation timed out"
-                state.setdefault("warnings", []).append("场景生成超时")
-            except Exception as e:
-                state["scene_status"] = "error"
-                state["scene_error"] = str(e)
-                state.setdefault("warnings", []).append(f"场景生成失败: {e}")
-
         self._sanitize_scene_scripts(state)
 
         # 统一验证
@@ -1658,7 +1646,7 @@ class GameDevWorkflow:
         set_active_workflows(1)
         try:
             # M2-06：配方路径没有图任务，场景字段来自配方本身
-            await self._post_process(state, None, cb)
+            await self._post_process(state, cb)
             # Scene IR 落盘：配方命中时不跑场景生成，IR 必须随配方复用并补写磁盘，
             # 否则预览端点读不到 IR 而回退到通用 platformer 主题（品类错配），
             # eval 的 project_completeness 也拿不到 has_scene_ir。
@@ -1953,7 +1941,7 @@ class GameDevWorkflow:
 
     async def _phase_post(self, ctx: "_PipelineContext") -> None:
         # M2-06：scene 任务已归队图内分发，不再有图外场景任务可等待
-        await self._post_process(ctx.state, None, ctx.emit)
+        await self._post_process(ctx.state, ctx.emit)
 
     async def _phase_godot(self, ctx: "_PipelineContext") -> None:
         if ctx.state.get("scene_status") in (None, "pending", "skipped"):
