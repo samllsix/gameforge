@@ -1,0 +1,95 @@
+{
+  "project_id": "gf_mul51lxy2zq",
+  "requirements": "【复古竞技场】割草生存核心循环，融入跑酷的「角色自动前进，玩家只控制跳跃/滑铲」，加上「限时挑战」变体",
+  "scene_ir": {
+    "scene_name": "GameScene",
+    "genre": "platformer",
+    "layout": "linear",
+    "difficulty": "easy",
+    "camera": {
+      "mode": "2d_side_view",
+      "follow_target": "Player",
+      "background": "sky_blue"
+    },
+    "entities": [
+      {
+        "name": "Player",
+        "role": "player",
+        "count": 1,
+        "spawn_zone": "left",
+        "script": "PlayerController",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Ground",
+        "role": "ground",
+        "count": 1,
+        "spawn_zone": "bottom",
+        "script": null,
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Platform1",
+        "role": "platform",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": null,
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Platform2",
+        "role": "platform",
+        "count": 1,
+        "spawn_zone": "right",
+        "script": null,
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Coin",
+        "role": "pickup",
+        "count": 3,
+        "spawn_zone": "random",
+        "script": "CoinController",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Enemy",
+        "role": "enemy",
+        "count": 2,
+        "spawn_zone": "right",
+        "script": "EnemyController",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "GameManager",
+        "role": "manager",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": "GameManager",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      }
+    ],
+    "theme": "未命名游戏"
+  }
+}
