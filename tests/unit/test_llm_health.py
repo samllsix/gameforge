@@ -183,3 +183,21 @@ def test_ping_unexpected_exception_classified_by_type(monkeypatch):
         status = asyncio.run(ping(config, timeout=2))
     assert status.ping_ok is False
     assert status.ping_error == "ValueError"
+
+
+def test_ping_uses_reasoning_safe_max_tokens(monkeypatch):
+    """推理模型（step-5-preview）下 max_tokens=5 会被思考 token 吃光，
+    content 为空 → M3-02 空回复重试 4 次 + 退避 → ping 假超时。
+    ping 必须给足 token 预算（回归锁：2026-09-28 实测踩坑）。"""
+    monkeypatch.setenv("MIMO_API_KEY", "sk-test")
+    config = {
+        "llm": {"base_url": "https://api.x.com", "default_model": "m", "api_key_env": "MIMO_API_KEY"}
+    }
+    fake_client = MagicMock()
+    fake_client.chat = AsyncMock(return_value="ok")
+    with patch("src.utils.llm_client.get_llm_client", return_value=fake_client):
+        asyncio.run(ping(config, timeout=2))
+    _, kwargs = fake_client.chat.call_args
+    # 实测数据：'ping' 的思考消耗 113~229 token 且会波动，256 在临界点
+    # （时好时坏），1024 给足 4~9 倍余量 → 阈值锁 512，低于它视为回退。
+    assert kwargs["max_tokens"] >= 512
