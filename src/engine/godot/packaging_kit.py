@@ -56,6 +56,41 @@ def _write_icon(icon_path: str) -> bool:
         return False
 
 
+def _ensure_config_icon(project_path: str) -> bool:
+    """project.godot 的 config/icon 指向不存在文件时，改指实际存在的 icon.png。
+
+    `_generate_project_godot` 模板默认写 `config/icon="res://icon.svg"`，但
+    打包件只产 icon.png（基线检查要求的也是 icon.png）→ 运行时抛
+    "ERROR: Error opening file 'res://icon.svg'"，破坏门禁"冒烟无 ERROR"不变量。
+    仅在该引用确实失效、且 icon.png 存在时改写；用户自定义且文件存在的图标不动。
+    """
+    cfg = os.path.join(project_path, "project.godot")
+    if not os.path.isfile(cfg):
+        return False
+    try:
+        with open(cfg, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    m = re.search(r'^config/icon="res://([^"]+)"', text, re.MULTILINE)
+    if not m:
+        return False
+    referenced = m.group(1)
+    if os.path.isfile(os.path.join(project_path, referenced)):
+        return False  # 引用有效
+    if not os.path.isfile(os.path.join(project_path, "icon.png")):
+        return False  # 无替代品可用
+    fixed = text.replace(
+        f'config/icon="res://{referenced}"', 'config/icon="res://icon.png"', 1
+    )
+    ok = _write_text(cfg, fixed)
+    if ok:
+        logger.info(
+            "packaging_kit.config_icon_aligned", referenced=referenced, to="icon.png"
+        )
+    return ok
+
+
 def _write_import_stubs(project_path: str) -> int:
     """为 assets/sfx/*.wav 写最小 .import 桩（缺桩的裸 wav 会 No loader found）。
 
@@ -106,6 +141,7 @@ def ensure_release_packaging(project_path: str) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "presets_written": False,
         "icon_written": False,
+        "config_icon_fixed": False,
         "sfx_written": [],
         "import_stubs": 0,
     }
@@ -125,6 +161,10 @@ def ensure_release_packaging(project_path: str) -> Dict[str, Any]:
     icon_path = os.path.join(project_path, "icon.png")
     if not os.path.isfile(icon_path):
         result["icon_written"] = _write_icon(icon_path)
+
+    # 2b) 校准 project.godot 的 config/icon 引用（模板默认指 icon.svg，但打包件
+    #     只产 icon.png → 运行时 "ERROR: Error opening file 'res://icon.svg'")
+    result["config_icon_fixed"] = _ensure_config_icon(project_path)
 
     # 3) 8-bit 音效（少于 MIN_SFX_WAV 个 wav 才合成；sfx_forge 自身幂等）
     sfx_dir = os.path.join(project_path, "assets", "sfx")

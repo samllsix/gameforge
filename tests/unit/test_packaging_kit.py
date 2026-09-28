@@ -338,3 +338,42 @@ def test_ensure_release_packaging_creates_artifacts(tmp_path):
     assert (tmp_path / "icon.png").is_file()
     assert len(list((tmp_path / "assets" / "sfx").glob("*.wav"))) >= 4
     assert result["presets_written"] is True
+
+
+def test_ensure_packaging_aligns_dangling_config_icon(tmp_path):
+    """config/icon 指向缺失的 icon.svg 时改指 icon.png。
+
+    模板默认写 res://icon.svg，但打包件只产 icon.png → 运行时
+    "ERROR: Error opening file 'res://icon.svg'"（2026-09-28 CDP 实测捕获），
+    破坏门禁"冒烟无 ERROR"不变量。
+    """
+    from src.engine.godot.packaging_kit import ensure_release_packaging
+
+    _fresh_dir(tmp_path)
+    (tmp_path / "project.godot").write_text(
+        'config_version=5\n\n[application]\n\nconfig/name="x"\n'
+        'config/icon="res://icon.svg"\n',
+        encoding="utf-8",
+    )
+    result = ensure_release_packaging(str(tmp_path))
+    assert result["config_icon_fixed"] is True
+    cfg = (tmp_path / "project.godot").read_text(encoding="utf-8")
+    assert 'config/icon="res://icon.png"' in cfg
+    assert (tmp_path / "icon.png").is_file()
+
+
+def test_ensure_packaging_keeps_valid_custom_icon(tmp_path):
+    """已存在的图标引用（用户自定义）不被改写。"""
+    from src.engine.godot.packaging_kit import ensure_release_packaging
+
+    _fresh_dir(tmp_path)
+    (tmp_path / "myicon.png").write_bytes(b"\x89PNG fake")
+    (tmp_path / "project.godot").write_text(
+        'config_version=5\n\n[application]\n\nconfig/name="x"\n'
+        'config/icon="res://myicon.png"\n',
+        encoding="utf-8",
+    )
+    result = ensure_release_packaging(str(tmp_path))
+    assert result["config_icon_fixed"] is False
+    cfg = (tmp_path / "project.godot").read_text(encoding="utf-8")
+    assert 'config/icon="res://myicon.png"' in cfg

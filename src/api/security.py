@@ -201,6 +201,20 @@ class SecurityHeadersMiddleware:
         b"connect-src 'self' blob:; "
         b"frame-ancestors 'none'"
     )
+    # Godot Web 导出页（/play/*）：必须允许 WebAssembly 编译，否则浏览器直接
+    # 拒绝 wasm 实例化、页面永远卡在 Godot 启动屏（2026-09-28 CDP 实测定案：
+    # CompileError ... 'unsafe-eval' is not an allowed source of script）。
+    # 'wasm-unsafe-eval' 只放开 WASM 编译，不等于放开 JS eval，注入面最小；
+    # worker-src blob: 供引擎线程池用 blob worker。
+    CSP_PLAY = (
+        b"default-src 'self'; "
+        b"script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+        b"style-src 'self' 'unsafe-inline'; "
+        b"img-src 'self' data: blob:; "
+        b"connect-src 'self' blob:; "
+        b"worker-src 'self' blob:; "
+        b"frame-ancestors 'none'"
+    )
 
     def __init__(self, app):
         self.app = app
@@ -210,17 +224,26 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # /play/* 是 Godot Web 导出页（wasm 引擎），需专用 CSP
+        is_play = str(scope.get("path", "")).startswith("/play/")
+
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
                 # 添加安全头
                 for key, value in self.HEADERS:
                     headers.append((key, value))
-                # HTML 文档放宽 CSP（UI 内联脚本/预览 blob 帧），其余响应保持严格
+                # HTML 文档放宽 CSP（UI 内联脚本/预览 blob 帧），其余响应保持严格；
+                # /play/* 用放开 wasm 编译的专用 CSP
                 content_type = next(
                     (v for k, v in headers if k.lower() == b"content-type"), b""
                 )
-                csp = self.CSP_HTML if b"text/html" in content_type else self.CSP_STRICT
+                if is_play:
+                    csp = self.CSP_PLAY
+                elif b"text/html" in content_type:
+                    csp = self.CSP_HTML
+                else:
+                    csp = self.CSP_STRICT
                 headers.append((b"content-security-policy", csp))
                 # 移除服务器指纹
                 headers = [(k, v) for k, v in headers if k != b"server"]
