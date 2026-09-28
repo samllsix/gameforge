@@ -232,7 +232,7 @@ asset_forge 的 prompt 纠偏；`SceneObject.sprite` 只是意图透出。
 | 3 | `ir_to_scene_description` 消费 color/size/sprite | ✅ 完成 | `src/agents/scene_ir_to_desc.py:_build_scene_object`：mult 同乘 scale 与碰撞体、intent 色覆盖 role 默认、sprite 透出 `SceneObject.sprite` |
 | 4 | `scene_to_godot.build_scene_tscn` 消费 | ❌ **未实施** | 文件 83,198 字节 > edit 工具 64KB 上限；shell 不可用无法脚本绕过。桥接函数已备好待接 |
 | 5 | `asset_forge` 槽位提示最小接入 | ✅ 完成 | `src/engine/godot/asset_forge.py`：`role_intents` → 按 role 取 sprite 追加到槽位提示词 |
-| 6 | 全量回归 + 提交 | ✅ 完成（2026-09-28 当日补跑） | 全量 `pytest -q`：**880 passed / 2 skipped / 0 failed**（882 collected，修复 scene_intent 归一化 bug 后转绿；另新增 M1-06 reducer 测试 13 个）。随后按仓库惯例提交 |
+| 6 | 全量回归 + 提交 | ✅ 完成（2026-09-28 当日补跑） | 全量 `pytest -q`：**897 passed / 2 skipped / 0 failed**（882 collected；scene_intent 归一化 bug 修复 + M1-06 reducer 测试 13 个 + 发布门禁修复链新增测试后转绿）。随后按仓库惯例提交（`65c8e7a` / `c6f68a9` / `543c289` 等，未 push） |
 
 ### 10.1 新增/改动文件
 
