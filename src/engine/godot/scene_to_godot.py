@@ -29,6 +29,7 @@ from src.engine.godot.layout_planner import (
     resolve_feel,
     validate_plan,
 )
+from src.engine.godot.scene_intent import role_intents
 
 logger = structlog.get_logger()
 
@@ -59,6 +60,18 @@ def _theme_for(theme: Optional[str], background: Optional[str] = None) -> Dict[s
 
 def _rgba(rgb: List[int], a: float = 1.0) -> str:
     return f"Color({rgb[0]/255:.3f}, {rgb[1]/255:.3f}, {rgb[2]/255:.3f}, {a})"
+
+
+def _px(base: float, mult: float = 1.0) -> str:
+    """视觉尺寸缩放后的像素格式化。
+
+    mult==1.0 时输出与改动前相同的整数形态（避免 .tscn 全量漂移）；
+    否则保留小数。ColorRect offset / Sprite scale / pivot 共用。
+    """
+    v = base * mult
+    if float(v).is_integer():
+        return str(int(v))
+    return f"{v:.4f}"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -157,9 +170,24 @@ def build_scene_tscn(
     boundary  = [e for e in entities if e.role == "boundary"]
 
     # 网格品类（贪吃蛇/Pong/2048/打砖块/推箱子/扫雷）：玩法由 GridGame 节点自绘，
-    # 实体蓝图不进场景树（各分区循环自然为空）
+    # 实体蓝图不进场景树（各分区循环自然为空）→ 视觉意图也一并忽略。
     if scene_ir.genre in GRID_GENRES:
         platforms = players = enemies = npcs = pickups = decorations = boundary = []
+        _intents: Dict[str, Dict[str, Any]] = {}
+    else:
+        # EntityIR 视觉意图（M4-03 第 4 步）：color/size 由 IR 声明，精确值在此层换算。
+        # 无意图的 role 不在 dict 里 → 行为与改动前完全一致。
+        _intents = role_intents(entities)
+    _player_intent = _intents.get("player", {})
+    _enemy_intent = _intents.get("enemy", {})
+    _npc_intent = _intents.get("npc", {})
+    _pickup_intent = _intents.get("pickup", {})
+    _player_mult = float(_player_intent.get("mult") or 1.0)
+    _enemy_mult = float(_enemy_intent.get("mult") or 1.0)
+    _npc_mult = float(_npc_intent.get("mult") or 1.0)
+    _pickup_mult = float(_pickup_intent.get("mult") or 1.0)
+    _player_rgb = _player_intent.get("rgb")
+    _enemy_rgb = _enemy_intent.get("rgb")
 
     # ext_resource 索引：先生成所有外部脚本引用
     # id 约定：1_main, 2_mover, 3_bouncer, 4_rotator, 5_pickup, 6_walker, 7_parallax_bg, 8_hud
@@ -371,20 +399,21 @@ def build_scene_tscn(
         nodes.append(_node_header("CollisionShape2D", "CollisionShape2D", parent=pnm))
         nodes.append('shape = SubResource("shape_player")')
         nodes.append(_node_header("PlayerVisual", "ColorRect", parent=pnm))
-        # 有 AI 精灵/序列帧时色块透明；无精灵时用高对比青白，避免与金色金币撞色
+        # 有 AI 精灵/序列帧时色块透明；无精灵时用高对比青白，避免与金色金币撞色。
+        # IR 视觉意图可在无贴图/无帧时覆写角色默认色（M4-03）。
         _has_player_frames = bool((player_anim.get("anims") or {}))
         nodes.append(
             "color = "
             + (
                 _rgba([255, 255, 255], 0.0)
                 if ext_player_tex or _has_player_frames
-                else _rgba([120, 220, 255], 1.0)
+                else _rgba(_player_rgb or [120, 220, 255], 1.0)
             )
         )
-        nodes.append("offset_left = -16")
-        nodes.append("offset_top = -24")
-        nodes.append("offset_right = 16")
-        nodes.append("offset_bottom = 24")
+        nodes.append(f"offset_left = {_px(-16, _player_mult)}")
+        nodes.append(f"offset_top = {_px(-24, _player_mult)}")
+        nodes.append(f"offset_right = {_px(16, _player_mult)}")
+        nodes.append(f"offset_bottom = {_px(24, _player_mult)}")
         nodes.append("script = ExtResource(\"" + ext_bouncer + "\")")
         nodes.append("bounce_height = 6.0")
         nodes.append("bounce_speed = 2.5")
@@ -393,7 +422,7 @@ def build_scene_tscn(
         # 序列帧动画：AnimatedSprite2D + SpriteFrames（idle/run/jump）— 仅主玩家挂一套资源
         if _has_player_frames and _idx == 0:
             edge = float(player_anim.get("frame_edge") or 128)
-            scale = 48.0 / edge
+            scale = 48.0 / edge * _player_mult
             anims = player_anim.get("anims") or {}
             # 先为每个帧 texture 注册 ext_resource
             frame_tex_ids: Dict[str, str] = {}
@@ -447,7 +476,7 @@ def build_scene_tscn(
 
             nodes.append(_node_header("Anim", "AnimatedSprite2D", parent=f"{pnm}/PlayerVisual"))
             nodes.append(f'sprites = SubResource("{sf_id}")')
-            nodes.append("position = Vector2(16, 24)")
+            nodes.append(f"position = Vector2({_px(16, _player_mult)}, {_px(24, _player_mult)})")
             nodes.append(f"scale = Vector2({scale:.4f}, {scale:.4f})")
             nodes.append("texture_filter = 1")
             nodes.append("animation = &\"idle\"")
@@ -457,8 +486,8 @@ def build_scene_tscn(
             nodes.append(_node_header("Sprite", "Sprite2D", parent=f"{pnm}/PlayerVisual"))
             nodes.append('texture = ExtResource("' + ext_player_tex + '")')
             # Control 子节点坐标原点在左上角，矩形 32x48 → 中心 (16, 24)
-            nodes.append("position = Vector2(16, 24)")
-            nodes.append(f"scale = Vector2({48 / 512:.4f}, {48 / 512:.4f})")
+            nodes.append(f"position = Vector2({_px(16, _player_mult)}, {_px(24, _player_mult)})")
+            nodes.append(f"scale = Vector2({_px(48 / 512, _player_mult)}, {_px(48 / 512, _player_mult)})")
             nodes.append("texture_filter = 1")
 
     # 3.5 跟随相机（2D 侧视/竞技场：平滑跟随玩家，预览手感关键）
@@ -492,17 +521,26 @@ def build_scene_tscn(
         nodes.append(f"range = {erange:.1f}")
         nodes.append("color_seed = " + str(idx * 31))
         nodes.append(_node_header("Visual", "ColorRect", parent=nm))
-        nodes.append("color = " + (_rgba([255, 255, 255], 0.0) if ext_enemy_texes else _rgba([220, 80, 80], 1.0)))
-        nodes.append("offset_left = -14")
-        nodes.append("offset_top = -14")
-        nodes.append("offset_right = 14")
-        nodes.append("offset_bottom = 14")
+        # 无贴图时按 IR color 意图覆写默认红；size 意图同步缩放 offset 与 Sprite
+        # （只放大 ColorRect 会与贴图错位）；range 等玩法参数不动。
+        nodes.append(
+            "color = "
+            + (
+                _rgba([255, 255, 255], 0.0)
+                if ext_enemy_texes
+                else _rgba(_enemy_rgb or [220, 80, 80], 1.0)
+            )
+        )
+        nodes.append(f"offset_left = {_px(-14, _enemy_mult)}")
+        nodes.append(f"offset_top = {_px(-14, _enemy_mult)}")
+        nodes.append(f"offset_right = {_px(14, _enemy_mult)}")
+        nodes.append(f"offset_bottom = {_px(14, _enemy_mult)}")
         nodes.append("mouse_filter = 2")
         if ext_enemy_texes:
             nodes.append(_node_header("Sprite", "Sprite2D", parent=nm + "/Visual"))
             nodes.append('texture = ExtResource("' + ext_enemy_texes[idx % len(ext_enemy_texes)] + '")')
-            nodes.append("position = Vector2(14, 14)")
-            nodes.append(f"scale = Vector2({28 / 512:.4f}, {28 / 512:.4f})")
+            nodes.append(f"position = Vector2({_px(14, _enemy_mult)}, {_px(14, _enemy_mult)})")
+            nodes.append(f"scale = Vector2({_px(28 / 512, _enemy_mult)}, {_px(28 / 512, _enemy_mult)})")
             nodes.append("texture_filter = 1")
 
     # 5. NPC（绕中心旋转）
@@ -512,19 +550,20 @@ def build_scene_tscn(
         nodes.append(f"position = Vector2({-100 + idx * 200}, {80 - idx * 40})")
         nodes.append(_node_header("Visual", "ColorRect", parent=nm))
         nodes.append("color = " + _rgba(palette["accent"], 0.8))
-        nodes.append("offset_left = -20")
-        nodes.append("offset_top = -20")
-        nodes.append("offset_right = 20")
-        nodes.append("offset_bottom = 20")
-        nodes.append("pivot_offset = Vector2(20, 20)")
+        # size 意图：offset / pivot / Sprite scale 同乘（M4-03）
+        nodes.append(f"offset_left = {_px(-20, _npc_mult)}")
+        nodes.append(f"offset_top = {_px(-20, _npc_mult)}")
+        nodes.append(f"offset_right = {_px(20, _npc_mult)}")
+        nodes.append(f"offset_bottom = {_px(20, _npc_mult)}")
+        nodes.append(f"pivot_offset = Vector2({_px(20, _npc_mult)}, {_px(20, _npc_mult)})")
         nodes.append("script = ExtResource(\"" + ext_rotator + "\")")
         nodes.append("rot_speed = 1.2")
         nodes.append("mouse_filter = 2")
         if ext_npc_tex is not None:
             nodes.append(_node_header("Sprite", "Sprite2D", parent=nm + "/Visual"))
             nodes.append('texture = ExtResource("' + ext_npc_tex + '")')
-            nodes.append("position = Vector2(20, 20)")
-            nodes.append(f"scale = Vector2({40 / 512:.4f}, {40 / 512:.4f})")
+            nodes.append(f"position = Vector2({_px(20, _npc_mult)}, {_px(20, _npc_mult)})")
+            nodes.append(f"scale = Vector2({_px(40 / 512, _npc_mult)}, {_px(40 / 512, _npc_mult)})")
             nodes.append("texture_filter = 1")
 
     # 6. 道具（漂浮金币，玩家碰到收集）— 优先规划器落点（平台上空）
@@ -542,12 +581,20 @@ def build_scene_tscn(
         nodes.append(f"position = Vector2({int(pkx)}, {int(pky)})")
         nodes.append("script = ExtResource(\"" + ext_pickup + "\")")
         nodes.append(_node_header("Visual", "ColorRect", parent=nm))
-        nodes.append("color = " + (_rgba([255, 255, 255], 0.0) if ext_pickup_tex else _rgba([255, 220, 60], 1.0)))
-        nodes.append("offset_left = -10")
-        nodes.append("offset_top = -10")
-        nodes.append("offset_right = 10")
-        nodes.append("offset_bottom = 10")
-        nodes.append("pivot_offset = Vector2(10, 10)")
+        nodes.append(
+            "color = "
+            + (
+                _rgba([255, 255, 255], 0.0)
+                if ext_pickup_tex
+                else _rgba(_pickup_intent.get("rgb") or [255, 220, 60], 1.0)
+            )
+        )
+        # size 意图：offset / pivot / Sprite scale 同乘（M4-03）
+        nodes.append(f"offset_left = {_px(-10, _pickup_mult)}")
+        nodes.append(f"offset_top = {_px(-10, _pickup_mult)}")
+        nodes.append(f"offset_right = {_px(10, _pickup_mult)}")
+        nodes.append(f"offset_bottom = {_px(10, _pickup_mult)}")
+        nodes.append(f"pivot_offset = Vector2({_px(10, _pickup_mult)}, {_px(10, _pickup_mult)})")
         nodes.append("script = ExtResource(\"" + ext_mover + "\")")
         nodes.append("move_range_x = 60.0")
         nodes.append("move_range_y = 12.0")
@@ -557,8 +604,8 @@ def build_scene_tscn(
         if ext_pickup_tex is not None:
             nodes.append(_node_header("Sprite", "Sprite2D", parent=nm + "/Visual"))
             nodes.append('texture = ExtResource("' + ext_pickup_tex + '")')
-            nodes.append("position = Vector2(10, 10)")
-            nodes.append(f"scale = Vector2({20 / 512:.4f}, {20 / 512:.4f})")
+            nodes.append(f"position = Vector2({_px(10, _pickup_mult)}, {_px(10, _pickup_mult)})")
+            nodes.append(f"scale = Vector2({_px(20 / 512, _pickup_mult)}, {_px(20 / 512, _pickup_mult)})")
             nodes.append("texture_filter = 1")
         connections.append(
             f'[connection signal="body_entered" from="{nm}" to="{nm}" method="_on_body_entered"]'
@@ -1893,6 +1940,13 @@ def write_project(
         _ensure_audio_import_stubs(project_path)
     except Exception as e:  # noqa: BLE001
         logger.warning("write_project.audio_import_stub_failed", error=str(e))
+    # 老结构 RUNTIME_SCRIPTS 已含 _sfx；新结构仍补 SFX autoload（幂等）
+    try:
+        from src.engine.godot.scene_asset_wiring import ensure_audio_consumption
+
+        ensure_audio_consumption(project_path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("write_project.audio_consumption_failed", error=str(e))
     try:
         from src.engine.godot.export_kit import write_export_presets
 

@@ -1,8 +1,7 @@
 # 期三 · M4-03 方案：`EntityIR` 增加视觉字段
 
-> 状态：**部分已实施**（2026-09-28）。schema / prompt / scene_ir_to_desc / asset_forge 已落地并配测试，
-> 全量回归已补跑并通过；**`scene_to_godot.build_scene_tscn` 未实施**（该文件 83,198 字节，
-> 超出本环境 edit 工具 64KB 单文件上限，需换脚本方式接入）。详见 §10 实施状态。
+> 状态：**6/6 步已实施**（2026-09-28 补齐第 4 步）。schema / prompt / scene_ir_to_desc /
+> `build_scene_tscn` / asset_forge / 回归与测试均已落地。
 > 编号：M4-03（根项）；M4-04 / M4-05 / M4-06 依赖本方案，本文不展开
 > 调研依据：2026-09 源码逐条实查（非仅凭提交信息），关键位置均带 `文件:行号`
 
@@ -230,7 +229,7 @@ asset_forge 的 prompt 纠偏；`SceneObject.sprite` 只是意图透出。
 | 1 | schema 加 4 字段 + 兼容性单测 | ✅ 完成 | `src/agents/scene_ir.py`：`_SIZE_MULTIPLIER` / `_COLOR_NAMES` / `_COLOR_RGB` + 4 个归一化函数 + `EntityIR` 4 个 Optional 字段与 validator + 3 个派生 property |
 | 2 | LLM prompt 更新 | ✅ 完成 | `src/agents/scene_generator/__init__.py`：entities JSON 格式后新增「实体可选视觉字段」段，4 字段均标注可选 + 「拿不准就省略」 |
 | 3 | `ir_to_scene_description` 消费 color/size/sprite | ✅ 完成 | `src/agents/scene_ir_to_desc.py:_build_scene_object`：mult 同乘 scale 与碰撞体、intent 色覆盖 role 默认、sprite 透出 `SceneObject.sprite` |
-| 4 | `scene_to_godot.build_scene_tscn` 消费 | ❌ **未实施** | 文件 83,198 字节 > edit 工具 64KB 上限；shell 不可用无法脚本绕过。桥接函数已备好待接 |
+| 4 | `scene_to_godot.build_scene_tscn` 消费 | ✅ 完成（2026-09-28） | 顶部 import `role_intents`；实体分类后算 `_intents`；玩家/敌人无贴图色块按 IR color 覆写默认色；玩家/敌人/NPC/道具 ColorRect offset、Sprite scale 与 pivot 同乘 mult（`_px` 辅助函数，mult=1 时保持整数形态）；grid 品类 `_intents={}` 自然忽略 |
 | 5 | `asset_forge` 槽位提示最小接入 | ✅ 完成 | `src/engine/godot/asset_forge.py`：`role_intents` → 按 role 取 sprite 追加到槽位提示词 |
 | 6 | 全量回归 + 提交 | ✅ 完成（2026-09-28 当日补跑） | 全量 `pytest -q`：**897 passed / 2 skipped / 0 failed**（882 collected；scene_intent 归一化 bug 修复 + M1-06 reducer 测试 13 个 + 发布门禁修复链新增测试后转绿）。随后按仓库惯例提交（`65c8e7a` / `c6f68a9` / `543c289` 等，未 push） |
 
@@ -245,33 +244,35 @@ asset_forge 的 prompt 纠偏；`SceneObject.sprite` 只是意图透出。
 | `src/engine/godot/asset_forge.py` | sprite 意图 → 槽位提示词追加 |
 | `tests/unit/test_scene_ir_visual_fields.py` | **新增** ~30 个测试（兼容性 / 归一化 / validator / 转换消费 / 桥接模块 / grid / 配方 roundtrip / 平铺序列化） |
 | `tests/unit/test_asset_forge.py` | +1 `test_forge_appends_sprite_intent_to_slot_prompt` |
-| `docs/M4-03_EntityIR视觉字段方案.md` | 状态改为部分已实施 + 补 §9.1 定案与 §10 实施状态 |
+| `docs/M4-03_EntityIR视觉字段方案.md` | 状态改为已实施 + 补 §9.1 定案与 §10 实施状态（第 4 步 2026-09-28 补齐） |
 
-### 10.2 第 4 步（`build_scene_tscn`）的接法
+### 10.2 第 4 步（`build_scene_tscn`）的接法 — 已落地
 
-桥接函数已就绪，接入点与语义（待 shell 可用或换工具后执行）：
+桥接函数已就绪，接入点与语义（2026-09-28 已接入）：
 
 ```python
 # build_scene_tscn 内，实体分类之后
-from src.engine.godot.scene_intent import role_intents
-_intents = role_intents(entities)   # {role: {rgb, rgba, mult, sprite, animation}}
+from src.engine.godot.scene_intent import role_intents  # 文件顶部
+_intents = role_intents(entities)   # grid 品类时强制为 {}（实体不进场景树）
 ```
 
 | 分区 | 接法 |
 |---|---|
-| 敌人 Visual 色块（`:495`） | 无贴图时 `_rgba([220,80,80],1.0)` → `_rgba(_intents.get("enemy",{}).get("rgb") or [220,80,80], 1.0)` |
+| 敌人 Visual 色块（`:495`） | 无贴图时 `_rgba([220,80,80],1.0)` → `_rgba(_enemy_rgb or [220,80,80], 1.0)` |
 | 敌人/道具/NPC 尺寸（`:496-499` / `:545-549` / `:515-518`） | offset 与 Sprite scale 同乘 `mult`；`range` 等玩法参数不动 |
-| 玩家色块（`:376-383`） | 无贴图无帧时 `_rgba([120,220,255],1.0)` 同法覆写 |
+| 玩家色块（`:376-383`） | 无贴图无帧时 `_rgba([120,220,255],1.0)` → `_rgba(_player_rgb or [120,220,255], 1.0)` |
+| 玩家/敌人/NPC/道具尺寸 | `_px(base, mult)` 统一格式化 ColorRect offset、Sprite position/scale、pivot；mult=1.0 时输出与改动前相同的整数形态 |
 | 动画（player 角色） | `animation` 词表已归一；本期仅 IR 携带，`.tscn` 侧不新增节点 |
 
 **为何不能只改 offset 不改 Sprite scale**：玩家/敌人/道具的 Sprite2D scale 是
 `48/512`、`28/512`、`20/512` 这类硬编码（`:461`、`:505`、`:561`），
-只放大 ColorRect 会让色块与贴图错位。
+只放大 ColorRect 会让色块与贴图错位。已同步缩放。
 
 ### 10.3 未验证项
 
-- **`build_scene_tscn` 的实际输出未验证**（第 4 步未实施）。
 - **LLM prompt 变更的遵循度未实测**（需真实 LLM 调用）。
+- `build_scene_tscn` 消费已由单测覆盖（`test_build_scene_tscn_*`）：
+  玩家/敌人 color、size 缩放、非法色回退、grid 忽略、animation 不落 `.tscn`。
 
 ### 10.4 实施后修复：scene_intent 颜色桥接漏归一化（2026-09-28）
 

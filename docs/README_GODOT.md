@@ -81,8 +81,29 @@ godot --headless --path <project_id> --quit-after 60
 `ART_QUALITY_PLAN.md` 的 P0~P4 美术质量工作（像素化 / 调色板 / i2i 一致性）**全部无法生效**，
 因为生图调用根本不会发生。
 
-**状态**：已记入 `docs/research/00_总体串联方案.md` 的遗留清单，**代码修复未做**
-（待决策 `forge_assets` 重新挂到哪一层）。详见 `docs/research/04_场景生成调研.md` §4.3。
+**状态**：贴图消费端 **已接回生产路径（2026-09-28）**，详见下方；音效播放端仍缺。
+详见 `docs/research/04_场景生成调研.md` §4.3。
+
+### ✅ 贴图消费端已恢复（生产路径）
+
+workflow 的 headless 场景写盘（`run` / `run_with_streaming` 共用 pipeline）现在走：
+
+```text
+scene_ir → asset_forge.forge_assets（生成 assets/gen/*.png）
+        → GodotSceneBuilder.build_tscn(assets=..., pixel_scale=32)
+        → .tscn 绑定 ext_resource type="Texture2D" + Sprite2D
+        → headless ensure_imported（编辑器路径可用时）
+```
+
+| 文件 | 作用 |
+|---|---|
+| `src/engine/godot/scene_asset_wiring.py` | 生产接线：resolve IR / forge / build / import |
+| `src/engine/godot/scene_builder.py` | `assets` + `pixel_scale`；角色→槽位贴图；相机对准实体中心 |
+| `src/core/graph/workflow.py` | 两处场景落盘改为 `build_production_tscn` |
+| `src/engine/godot/baseline_checker.py` | 正向检查 `texture_consumption`：有 `assets/gen/*.png` 却 0 条 Texture2D → 失败 |
+
+无 AI key / 开关关闭 / 生成失败时 assets 为空，**回退色块**；`pixel_scale` 生产默认 32，
+把 IR「游戏单位」放大到像素空间，避免「大片清屏灰 + 几乎看不见的实体」。
 
 ## 与旧产物（≤2026-09-05）的差异对照
 

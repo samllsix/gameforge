@@ -2,9 +2,15 @@
 
 将场景描述 JSON 转换为 Godot .tscn 文件格式。
 支持 Godot 3.x 和 4.x 的场景格式差异。
+
+生产路径（workflow）会传入：
+- ``assets``：asset_forge.forge_assets 产出的 {槽位: res://路径}，用于绑定 Texture2D
+- ``pixel_scale``：scene_ir_to_desc 的「游戏单位」→ 像素空间倍率（生产用 32）
+  不传时保持 1.0，单测/旧路径行为不变。
 """
 
 import json
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
@@ -59,6 +65,35 @@ PRIMITIVE_TO_GODOT = {
     "Plane": "MeshInstance3D",
     "Quad": "MeshInstance3D",
 }
+
+# entity.role → asset_forge 槽位键（与 asset_forge._SPEC 对齐）
+_ROLE_TO_ASSET_SLOT = {
+    "player": "player",
+    "enemy": "enemy",
+    "npc": "npc",
+    "pickup": "pickup",
+    "coin": "pickup",
+    "decoration": "decoration",
+    "ground": "ground",
+    "platform": "platform",
+    "boundary": "platform",
+    "obstacle": "enemy",
+}
+
+# AI 精灵默认原生尺寸（asset_forge._SPEC[key]["pixel"]）；缺省按 512 处理
+_SLOT_NATIVE_SIZE = {
+    "player": 32,
+    "enemy": 32,
+    "npc": 32,
+    "pickup": 16,
+    "decoration": 32,
+    "ground": 32,
+    "platform": 32,
+    "background": 340,
+}
+
+# 生产路径：scene_ir_to_desc 的游戏单位 → 像素空间（player≈1 → 32px）
+DEFAULT_PIXEL_SCALE = 32.0
 
 
 def ensure_hud_layer(tscn_text: str, ui_script_path: str) -> str:
@@ -132,6 +167,134 @@ class GodotSceneBuilder:
         self._sub_resources: List[Dict[str, Any]] = []
         self._ext_res_counter = 0
         self._sub_res_counter = 0
+        self._assets: Dict[str, str] = {}
+        self._pixel_scale: float = 1.0
+        self._project_path: str = ""
+
+    def _sx(self, value: float) -> float:
+        """坐标/尺寸 → 像素空间（pixel_scale=1 时原样）。"""
+        return float(value) * self._pixel_scale
+
+    def _asset_for_role(self, role: str) -> Optional[str]:
+        """role → 已落盘的 res:// 贴图路径；无则 None。"""
+        if not role or not self._assets:
+            return None
+        slot = _ROLE_TO_ASSET_SLOT.get(str(role).lower())
+        if not slot:
+            return None
+        path = self._assets.get(slot)
+        if not path:
+            return None
+        # 只绑定磁盘上真实存在的文件（防 tscn 悬空引用）
+        if path.startswith("res://"):
+            rel = path[len("res://"):].replace("/", os.sep)
+            if self._project_path and not os.path.isfile(os.path.join(self._project_path, rel)):
+                return None
+        return path
+
+    def _load_player_anim(self) -> Dict[str, Any]:
+        """读取 assets/gen/player_anim.json（character_anim / asset_forge 产出）。"""
+        if not self._project_path:
+            return {}
+        path = os.path.join(self._project_path, "assets", "gen", "player_anim.json")
+        if not os.path.isfile(path):
+            return {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and data.get("anims"):
+                return data
+        except (OSError, json.JSONDecodeError) as e:
+            logger.warning("scene_builder.player_anim_load_failed", error=str(e))
+        return {}
+
+    def _build_player_animation(self, parent_name: str, role: str) -> List[str]:
+        """Player 角色：有序列帧时挂 AnimatedSprite2D（player_controller 查直接子节点）。"""
+        if role != "player" or not self._player_anim:
+            return []
+        anims = self._player_anim.get("anims") or {}
+        if not anims:
+            return []
+        edge = float(self._player_anim.get("frame_edge") or 128)
+        if edge <= 0:
+            edge = 128.0
+
+        # 注册帧纹理
+        frame_tex_ids: Dict[str, str] = {}
+        ordered: List[Any] = []
+        for anim_name in ("idle", "run", "jump"):
+            meta = anims.get(anim_name)
+            if not meta:
+                continue
+            for fr in meta.get("frames") or []:
+                path = fr.get("path")
+                if not path or path in frame_tex_ids:
+                    continue
+                if self._project_path:
+                    rel = path[len("res://"):].replace("/", os.sep) if path.startswith("res://") else path
+                    disk = os.path.join(self._project_path, rel)
+                    if not os.path.isfile(disk):
+                        continue
+                frame_tex_ids[path] = self._add_ext_resource(path, "Texture2D")
+                ordered.append((anim_name, path, fr.get("index", 0), meta))
+
+        if not ordered:
+            return []
+
+        sf_id = f"SpriteFrames_{parent_name}"
+        self._sub_resources.append({
+            "type": "SpriteFrames",
+            "id": sf_id,
+            "properties": {},
+        })
+        anim_blocks: List[str] = []
+        for anim_name in ("idle", "run", "jump"):
+            meta = anims.get(anim_name)
+            if not meta:
+                continue
+            frames_arr: List[str] = []
+            for fr in meta.get("frames") or []:
+                path = fr.get("path")
+                tid = frame_tex_ids.get(path)
+                if not tid:
+                    continue
+                frames_arr.append(
+                    "{\n"
+                    f'"duration": 1.0,\n'
+                    f'"texture": ExtResource("{tid}")\n'
+                    "}"
+                )
+            if not frames_arr:
+                continue
+            loop = "true" if meta.get("loop", True) else "false"
+            fps = float(meta.get("fps", 8))
+            anim_blocks.append(
+                "{\n"
+                '"frames": [\n' + ",\n".join(frames_arr) + "\n],\n"
+                f'"loop": {loop},\n'
+                f'"name": &"{anim_name}",\n'
+                f'"speed": {fps}\n'
+                "}"
+            )
+        # SpriteFrames.animations 需写进 sub_resource 属性（组装时会输出）
+        for s in self._sub_resources:
+            if s["id"] == sf_id:
+                s["properties"] = {"animations": "[" + ",\n".join(anim_blocks) + "]"}
+                break
+
+        # 显示尺寸对齐实体像素尺寸（player 默认 1 单位 * pixel_scale）
+        disp = max(8.0, 1.0 * self._pixel_scale)
+        scale = disp / edge
+        return [
+            f'[node name="AnimatedSprite2D" type="AnimatedSprite2D" parent="{parent_name}"]',
+            f'sprites = SubResource("{sf_id}")',
+            f"position = Vector2(0, 0)",
+            f"scale = Vector2({scale:.4f}, {scale:.4f})",
+            "texture_filter = 1",
+            'animation = &"idle"',
+            'autoplay = "idle"',
+            "frame = 0",
+        ]
 
     def _add_ext_resource(self, path: str, res_type: str = "Script") -> str:
         """注册一个外部资源，返回其 ID（如已存在则复用）。"""
@@ -158,11 +321,21 @@ class GodotSceneBuilder:
         self._sub_res_dedup[dedup_key] = ref
         return ref
 
-    def build_tscn(self, scene_desc: Dict[str, Any]) -> str:
+    def build_tscn(
+        self,
+        scene_desc: Dict[str, Any],
+        *,
+        assets: Optional[Dict[str, str]] = None,
+        pixel_scale: float = 1.0,
+        project_path: str = "",
+    ) -> str:
         """将场景描述转换为 .tscn 文件内容
 
         Args:
             scene_desc: 场景描述 JSON
+            assets: asset_forge 槽位路径 dict（生产路径传入；缺省只出色块）
+            pixel_scale: 游戏单位→像素倍率（生产用 DEFAULT_PIXEL_SCALE=32）
+            project_path: 项目根目录，用于校验 assets 路径真实存在
 
         Returns:
             .tscn 文件内容
@@ -173,6 +346,16 @@ class GodotSceneBuilder:
         self._ext_res_counter = 0
         self._sub_res_counter = 0
         self._sub_res_dedup = {}
+        self._assets = dict(assets or {})
+        self._player_anim: Dict[str, Any] = {}
+        try:
+            self._pixel_scale = float(pixel_scale) if pixel_scale else 1.0
+        except (TypeError, ValueError):
+            self._pixel_scale = 1.0
+        if self._pixel_scale <= 0:
+            self._pixel_scale = 1.0
+        self._project_path = str(project_path or "")
+        self._player_anim = self._load_player_anim()
 
         scene_name = scene_desc.get("scene_name", "GameScene")
         is_2d = self._detect_dimension(scene_desc)
@@ -185,17 +368,18 @@ class GodotSceneBuilder:
         node_lines.append(f'[node name="{scene_name}" type="{root_type}"]')
         node_lines.append('')
 
-        # 背景色
+        # 背景色 / 背景贴图
         camera = scene_desc.get("camera", {})
         bg_color = camera.get("background_color")
         bg_size = camera.get("viewport_size") or [640, 360]
-        if bg_color and is_2d:
-            node_lines.extend(self._build_background(bg_color, bg_size))
+        bg_asset = self._assets.get("background") if is_2d else None
+        if is_2d and (bg_color or bg_asset):
+            node_lines.extend(self._build_background(bg_color, bg_size, bg_asset=bg_asset))
             node_lines.append('')
 
-        # 相机
+        # 相机（生产像素空间下取实体包围盒中心，避免角色落在视口外）
         if camera:
-            node_lines.extend(self._build_camera(camera, is_2d))
+            node_lines.extend(self._build_camera(camera, is_2d, scene_desc))
             node_lines.append('')
 
         # 光照
@@ -311,8 +495,9 @@ class GodotSceneBuilder:
             size = size.strip("[]").split(",")
             size = [float(s.strip()) for s in size]
 
-        w = float(size[0]) if len(size) > 0 else 1.0
-        h = float(size[1]) if len(size) > 1 else 1.0
+        # 碰撞体必须与可视尺寸同步缩放（否则「看起来变大但撞不到」）
+        w = self._sx(float(size[0])) if len(size) > 0 else 1.0
+        h = self._sx(float(size[1])) if len(size) > 1 else 1.0
 
         if shape_type in ("CircleShape2D", "SphereShape3D"):
             return {"radius": w / 2}
@@ -320,7 +505,7 @@ class GodotSceneBuilder:
             return {"radius": w / 2, "height": h}
         if is_2d:
             return {"size": (w, h)}
-        d = float(size[2]) if len(size) > 2 else 1.0
+        d = self._sx(float(size[2])) if len(size) > 2 else 1.0
         return {"size": (w, h, d)}
 
     def _detect_dimension(self, scene_desc: Dict[str, Any]) -> bool:
@@ -343,8 +528,13 @@ class GodotSceneBuilder:
 
         return False
 
-    def _build_background(self, bg_color: List[float], viewport_size: List[float] = None) -> List[str]:
-        """构建 2D 背景色节点 — ColorRect（2D 原生 CanvasItem）。
+    def _build_background(
+        self,
+        bg_color: Optional[List[float]],
+        viewport_size: Optional[List[float]] = None,
+        bg_asset: Optional[str] = None,
+    ) -> List[str]:
+        """构建 2D 背景 — ColorRect；有 background 贴图时叠加 Sprite2D。
 
         之前的实现使用 MeshInstance2D + StandardMaterial3D + QuadMesh，
         是 Godot 4 渲染管线的非法组合，会导致场景加载失败。
@@ -354,28 +544,66 @@ class GodotSceneBuilder:
         我们的父是 Node2D，所以 anchor_* 被忽略。
         必须显式给 size：把 viewport 整个铺满。
         """
-        r, g, b = bg_color[0], bg_color[1], bg_color[2]
-        a = bg_color[3] if len(bg_color) > 3 else 1.0
+        r, g, b = (bg_color[0], bg_color[1], bg_color[2]) if bg_color else (0.12, 0.12, 0.14)
+        a = (bg_color[3] if bg_color and len(bg_color) > 3 else 1.0) if bg_color else 1.0
         w = float(viewport_size[0]) if viewport_size and len(viewport_size) > 0 else 640.0
         h = float(viewport_size[1]) if viewport_size and len(viewport_size) > 1 else 360.0
+        # 像素空间：背景至少覆盖「视口 × 2.5」，防止相机偏移后露出清屏色
+        if self._pixel_scale != 1.0:
+            w = max(w, 1600.0)
+            h = max(h, 900.0)
+        half_w, half_h = w / 2.0, h / 2.0
         # 默认 anchor_*=0 让 offset_* 决定矩形位置；
-        # 负的 offset_left/top 让矩形覆盖 (0,0)..(w,h)，中心对齐
-        return [
+        # 负的 offset_left/top 让矩形覆盖 (-w/2,-h/2)..(w/2,h/2)，中心对齐
+        lines = [
             '[node name="Background" type="ColorRect" parent="."]',
             'anchor_left = 0.0',
             'anchor_top = 0.0',
             'anchor_right = 0.0',
             'anchor_bottom = 0.0',
-            f'offset_left = {0 - w / 2}',
-            f'offset_top = {0 - h / 2}',
-            f'offset_right = {w / 2}',
-            f'offset_bottom = {h / 2}',
+            f'offset_left = {-half_w}',
+            f'offset_top = {-half_h}',
+            f'offset_right = {half_w}',
+            f'offset_bottom = {half_h}',
             f'color = Color({r}, {g}, {b}, {a})',
             'z_index = -100',
             'mouse_filter = 2',
         ]
+        if bg_asset:
+            tex_id = self._add_ext_resource(bg_asset, "Texture2D")
+            native = float(_SLOT_NATIVE_SIZE.get("background", 340))
+            # 贴图铺满背景框：scale = 显示尺寸 / 原生尺寸
+            scale_x = w / native
+            scale_y = h / (native * 768.0 / 1360.0)
+            lines.extend([
+                '[node name="BGArt" type="Sprite2D" parent="Background"]',
+                f'texture = ExtResource("{tex_id}")',
+                'centered = true',
+                'z_index = -99',
+                f'position = Vector2({half_w}, {half_h})',
+                f'scale = Vector2({scale_x:.4f}, {scale_y:.4f})',
+                'texture_filter = 1',
+            ])
+        return lines
 
-    def _build_camera(self, camera: Dict[str, Any], is_2d: bool) -> List[str]:
+    def _entity_centroid_2d(self, scene_desc: Dict[str, Any]) -> Tuple[float, float]:
+        """2D 实体位置包围盒中心（已乘 pixel_scale）；无实体时回原点。"""
+        xs: List[float] = []
+        ys: List[float] = []
+        for obj in scene_desc.get("game_objects", []) or []:
+            pos = obj.get("position") or [0, 0, 0]
+            try:
+                xs.append(self._sx(float(pos[0])))
+                ys.append(self._sx(float(pos[1])))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if not xs:
+            return 0.0, 0.0
+        return sum(xs) / len(xs), sum(ys) / len(ys)
+
+    def _build_camera(
+        self, camera: Dict[str, Any], is_2d: bool, scene_desc: Optional[Dict[str, Any]] = None
+    ) -> List[str]:
         """构建相机节点"""
         self._node_counter += 1
         camera_type = "Camera2D" if is_2d else "Camera3D"
@@ -386,13 +614,23 @@ class GodotSceneBuilder:
         ]
 
         if is_2d:
-            ortho_size = camera.get("orthographic_size", 5)
-            zoom_val = 1.0 / max(ortho_size, 0.1)
-            zoom_val = max(0.3, min(zoom_val, 2.0))
-            lines.append(f'zoom = Vector2({zoom_val}, {zoom_val})')
-            lines.append(f'position = Vector2({pos[0]}, {pos[1]})')
+            if self._pixel_scale != 1.0:
+                # 像素空间：1 world unit ≈ 1 pixel；zoom=1 才能让实体尺寸与视口匹配。
+                # 相机对准实体中心，避免 IR 小坐标 + 大 zoom 导致「画面几乎全空」。
+                cx, cy = self._entity_centroid_2d(scene_desc or {})
+                lines.append("zoom = Vector2(1.0, 1.0)")
+                lines.append(f"position = Vector2({cx:.2f}, {cy:.2f})")
+            else:
+                ortho_size = camera.get("orthographic_size", 5)
+                zoom_val = 1.0 / max(ortho_size, 0.1)
+                zoom_val = max(0.3, min(zoom_val, 2.0))
+                lines.append(f'zoom = Vector2({zoom_val}, {zoom_val})')
+                lines.append(f'position = Vector2({pos[0]}, {pos[1]})')
         else:
-            lines.append(f'transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {pos[0]}, {pos[1]}, {pos[2]})')
+            px, py, pz = self._sx(pos[0]), self._sx(pos[1]), self._sx(pos[2])
+            lines.append(
+                f'transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {px}, {py}, {pz})'
+            )
 
         return lines
 
@@ -427,10 +665,24 @@ class GodotSceneBuilder:
         role = obj.get("role", "")
         node_type = self._resolve_node_type(obj_type, role, is_2d)
 
-        # 位置/旋转/缩放
-        pos = obj.get("position", [0, 0, 0])
+        # 位置/旋转/缩放（生产像素空间）
+        raw_pos = obj.get("position", [0, 0, 0])
+        raw_scale = obj.get("scale", [1, 1, 1])
+        pos = [self._sx(raw_pos[0]) if len(raw_pos) > 0 else 0.0,
+               self._sx(raw_pos[1]) if len(raw_pos) > 1 else 0.0,
+               self._sx(raw_pos[2]) if len(raw_pos) > 2 else 0.0]
         rotation = obj.get("rotation", [0, 0, 0])
-        scale = obj.get("scale", [1, 1, 1])
+        scale = [self._sx(raw_scale[0]) if len(raw_scale) > 0 else 1.0,
+                 self._sx(raw_scale[1]) if len(raw_scale) > 1 else 1.0,
+                 self._sx(raw_scale[2]) if len(raw_scale) > 2 else 1.0]
+        # 不缩放时保持与改动前一致的原始数值形态（避免 .tscn 全量漂移）
+        if self._pixel_scale == 1.0:
+            pos = list(raw_pos) if isinstance(raw_pos, (list, tuple)) else [0, 0, 0]
+            scale = list(raw_scale) if isinstance(raw_scale, (list, tuple)) else [1, 1, 1]
+            while len(pos) < 3:
+                pos.append(0)
+            while len(scale) < 3:
+                scale.append(1)
 
         lines = [
             f'[node name="{name}" type="{node_type}" parent="."{self._node_groups(role)}]',
@@ -483,28 +735,57 @@ class GodotSceneBuilder:
                     res_id = self._add_ext_resource(script_path, "Script")
                     lines.append(f'script = ExtResource("{res_id}")')
 
-        # 碰撞形状：作为子节点
+        # 碰撞形状：作为子节点（尺寸随 pixel_scale）
         for comp in obj.get("components", []):
             comp_type = comp.get("type", "")
             if "Collider" in comp_type or "Collision" in comp_type:
                 shape_lines = self._build_collision_shape(comp, name, is_2d)
                 lines.extend(shape_lines)
 
-        # 可视化：为有 color 的对象添加 MeshInstance2D 子节点
+        # 可视化：有 color 时建 Mesh；有贴图时再叠 Sprite2D / AnimatedSprite2D
         color = obj.get("color")
-        if color and node_type not in _NO_TRANSFORM_TYPES:
-            lines.extend(self._build_visual_node(name, color, scale, is_2d))
+        tex_path = self._asset_for_role(role) if is_2d else None
+        has_anim = False
+        if is_2d and (color or tex_path) and node_type not in _NO_TRANSFORM_TYPES:
+            lines.extend(self._build_visual_node(name, color, scale, is_2d, tex_path=tex_path, role=role))
+        if is_2d and role == "player":
+            anim_lines = self._build_player_animation(name, role)
+            if anim_lines:
+                # 有序列帧时去掉本实体下的静态 Sprite，避免双重视觉叠在一起
+                lines = self._drop_child_sprite_nodes(lines, name)
+                lines.extend(anim_lines)
 
         return lines
 
-    def _build_visual_node(self, parent_name: str, color: List[float],
-                           scale: List[float], is_2d: bool) -> List[str]:
+    @staticmethod
+    def _drop_child_sprite_nodes(lines: List[str], parent_name: str) -> List[str]:
+        """删掉 parent_name 下的静态 Sprite 子节点块（有动画时避免叠画）。"""
+        needle = f'[node name="Sprite" type="Sprite2D" parent="{parent_name}"]'
+        out: List[str] = []
+        i = 0
+        while i < len(lines):
+            if lines[i] == needle:
+                i += 1
+                while i < len(lines) and not lines[i].startswith("[node "):
+                    i += 1
+                continue
+            out.append(lines[i])
+            i += 1
+        return out
+
+    def _build_visual_node(
+        self,
+        parent_name: str,
+        color: Optional[List[float]],
+        scale: List[float],
+        is_2d: bool,
+        tex_path: Optional[str] = None,
+        role: str = "",
+    ) -> List[str]:
         """构建可视化子节点。
 
-        - 2D：用 ColorRect（CanvasItem，纯 2D 原生节点，无 3D 材质依赖）。
-          之前的 MeshInstance2D + StandardMaterial3D + QuadMesh 是 Godot 4 渲染管线的
-          非法组合，会导致场景加载/渲染异常（详见 P0-1）。
-        - 3D：用 MeshInstance3D + BoxMesh（合法 3D 用法，保持不变）。
+        - 2D：ColorRect 色块兜底；有贴图时 ColorRect 透明 + Sprite2D 精灵
+        - 3D：MeshInstance3D + BoxMesh（合法 3D 用法）
         """
         if is_2d:
             w = abs(float(scale[0])) if len(scale) > 0 else 1.0
@@ -514,9 +795,19 @@ class GodotSceneBuilder:
             if h < 0.05:
                 h = 0.05
 
-            r, g, b = color[0], color[1], color[2]
-            a = color[3] if len(color) > 3 else 1.0
-            return [
+            rgb = [0.8, 0.8, 0.8, 1.0]
+            if color:
+                rgb = [
+                    float(color[0]) if len(color) > 0 else 0.8,
+                    float(color[1]) if len(color) > 1 else 0.8,
+                    float(color[2]) if len(color) > 2 else 0.8,
+                    float(color[3]) if len(color) > 3 else 1.0,
+                ]
+            r, g, b, a = rgb
+            # 有贴图时色块透明，避免双重视觉叠在一起
+            if tex_path:
+                a = 0.0
+            lines = [
                 f'[node name="Mesh" type="ColorRect" parent="{parent_name}"]',
                 'anchor_left = 0.0',
                 'anchor_top = 0.0',
@@ -529,12 +820,33 @@ class GodotSceneBuilder:
                 f'color = Color({r}, {g}, {b}, {a})',
                 'mouse_filter = 2',
             ]
+            if tex_path:
+                tex_id = self._add_ext_resource(tex_path, "Texture2D")
+                slot = _ROLE_TO_ASSET_SLOT.get((role or "").lower(), "player")
+                native = float(_SLOT_NATIVE_SIZE.get(slot, 32))
+                # 显示尺寸对齐 ColorRect；Sprite2D 默认 centered，原点在实体中心
+                disp = max(w, h)
+                sprite_scale = disp / native if native > 0 else 1.0
+                lines.extend([
+                    f'[node name="Sprite" type="Sprite2D" parent="{parent_name}"]',
+                    f'texture = ExtResource("{tex_id}")',
+                    'centered = true',
+                    'position = Vector2(0, 0)',
+                    f'scale = Vector2({sprite_scale:.4f}, {sprite_scale:.4f})',
+                    'texture_filter = 1',
+                ])
+            return lines
         else:
             sx = abs(float(scale[0])) if len(scale) > 0 else 1.0
             sy = abs(float(scale[1])) if len(scale) > 1 else 1.0
             sz = abs(float(scale[2])) if len(scale) > 2 else 1.0
+            if color:
+                cr, cg, cb = color[0], color[1], color[2]
+                ca = color[3] if len(color) > 3 else 1.0
+            else:
+                cr, cg, cb, ca = 0.8, 0.8, 0.8, 1.0
             mat_ref = self._add_sub_resource("StandardMaterial3D", {
-                "albedo_color": f"Color({color[0]}, {color[1]}, {color[2]}, {color[3] if len(color) > 3 else 1.0})",
+                "albedo_color": f"Color({cr}, {cg}, {cb}, {ca})",
             })
             mesh_props = {
                 "size": f"Vector3({sx}, {sy}, {sz})",

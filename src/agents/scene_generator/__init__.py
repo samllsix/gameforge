@@ -168,10 +168,13 @@ class SceneGeneratorAgent(BaseAgent):
         try:
             from src.agents.scene_templates import match_template, fill_template
             from src.agents.scene_ir_to_desc import ir_to_scene_description
+            from src.engine.godot.scene_asset_wiring import apply_art_director_to_ir
 
             tpl_name = match_template(gdm)
             if tpl_name:
                 ir = fill_template(tpl_name, gdm)
+                # M4-06：美术指导书 → IR 视觉字段（color/sprite）
+                ir = apply_art_director_to_ir(ir, requirements)
                 scene_desc = ir_to_scene_description(ir, file_metadata)
                 self.log_action("scene_generated_via_template", {"template": tpl_name})
                 return scene_desc, ir
@@ -193,10 +196,12 @@ class SceneGeneratorAgent(BaseAgent):
         try:
             from src.agents.genre_specs import match_genre
             from src.agents.scene_ir_to_desc import ir_to_scene_description
+            from src.engine.godot.scene_asset_wiring import apply_art_director_to_ir
             from src.engine.godot.scene_to_godot import default_scene_ir
 
             spec = match_genre(requirements)
             ir = default_scene_ir(genre=spec.id if spec else "platformer")
+            ir = apply_art_director_to_ir(ir, requirements)
             scene_desc = ir_to_scene_description(ir, file_metadata)
             self.log_action("scene_generated_via_fallback_ir", {"genre": ir.genre})
             return scene_desc, ir
@@ -302,6 +307,14 @@ entities 里每个对象**可以**再带以下 4 个可选字段，用于表达�
 
             # Pydantic 校验 + 自动修复
             ir = repair_scene_ir(raw_ir, gdm)
+
+            # M4-06：LLM IR 也吃美术指导书视觉字段
+            try:
+                from src.engine.godot.scene_asset_wiring import apply_art_director_to_ir
+
+                ir = apply_art_director_to_ir(ir, requirements)
+            except Exception:
+                pass
 
             # 确定性转换
             scene_desc = ir_to_scene_description(ir, file_metadata)

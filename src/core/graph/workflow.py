@@ -850,6 +850,7 @@ class GameDevWorkflow:
             return
 
         # 2) 场景描述 -> 合法 .tscn 落盘（绕开 8765 插件端的类型错配）
+        # 资源消费端：先 forge_assets，再把贴图绑进 .tscn（见 scene_asset_wiring）
         scene_desc = state.get("scene_description")
         if not scene_desc:
             scene_json_str = code_files.get("scenes/scene_description.json")
@@ -860,15 +861,47 @@ class GameDevWorkflow:
                     scene_desc = None
         if scene_desc and isinstance(scene_desc, dict):
             try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder, ensure_hud_layer
-                tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
-                # HUD 层注入：ui_manager 脚本存在但场景无 CanvasLayer 时补上
-                # （否则分数/血量脚本是死代码，玩家看不见）
+                from src.engine.godot.scene_asset_wiring import (
+                    build_production_tscn,
+                    ensure_texture_import,
+                    forge_scene_assets,
+                    resolve_scene_ir,
+                )
+
+                project_cfg = self._godot_project_config(state) or self.config
+                project_path = (project_cfg.get("godot") or {}).get("project_path", "") or ""
+                scene_ir_obj = resolve_scene_ir(state)
+                assets: Dict[str, Any] = {}
+                if scene_ir_obj is not None and project_path:
+                    assets = await asyncio.to_thread(
+                        forge_scene_assets, scene_ir_obj, project_path
+                    )
+                    if assets:
+                        state["scene_assets"] = assets
+
                 from src.agents.code_generator.godot_templates import template_file_path
 
                 ui_path = template_file_path("ui")
-                if ui_path and ui_path.removeprefix("res://") in code_files:
-                    tscn_text = ensure_hud_layer(tscn_text, ui_path)
+                hud_script = (
+                    ui_path
+                    if ui_path and ui_path.removeprefix("res://") in code_files
+                    else None
+                )
+                tscn_text = build_production_tscn(
+                    scene_desc,
+                    scene_ir=scene_ir_obj,
+                    project_path=project_path,
+                    assets=assets,
+                    hud_script_path=hud_script,
+                    requirements=(state.get("project_context") or {}).get("requirements", ""),
+                )
+                if assets:
+                    editor_path = (project_cfg.get("godot") or {}).get("editor_path", "") or os.getenv(
+                        "GODOT_EDITOR_PATH", ""
+                    )
+                    await asyncio.to_thread(
+                        ensure_texture_import, project_path, editor_path
+                    )
                 name = scene_desc.get("scene_name", "GameScene")
                 # 固定写 scenes/main.tscn：project.godot 的 run/main_scene、
                 # 预览端 _need_build、基线检查与导出端点都只认这个路径
@@ -884,6 +917,7 @@ class GameDevWorkflow:
                     "scene_path": state["scene_path"],
                     "object_count": len(scene_desc.get("game_objects", [])),
                     "compile_status": "headless",
+                    "assets_bound": len(assets),
                     **self._preview_meta(state),
                 })
             except Exception as e:
@@ -1282,6 +1316,7 @@ class GameDevWorkflow:
             return
 
         # 2) 场景描述 -> 合法 .tscn 落盘（绕开 8765 插件端的类型错配）
+        # 资源消费端：先 forge_assets，再把贴图绑进 .tscn（见 scene_asset_wiring）
         scene_desc = state.get("scene_description")
         if not scene_desc:
             scene_json_str = code_files.get("scenes/scene_description.json")
@@ -1292,15 +1327,47 @@ class GameDevWorkflow:
                     scene_desc = None
         if scene_desc and isinstance(scene_desc, dict):
             try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder, ensure_hud_layer
-                tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
-                # HUD 层注入：ui_manager 脚本存在但场景无 CanvasLayer 时补上
-                # （否则分数/血量脚本是死代码，玩家看不见）
+                from src.engine.godot.scene_asset_wiring import (
+                    build_production_tscn,
+                    ensure_texture_import,
+                    forge_scene_assets,
+                    resolve_scene_ir,
+                )
+
+                project_cfg = self._godot_project_config(state) or self.config
+                project_path = (project_cfg.get("godot") or {}).get("project_path", "") or ""
+                scene_ir_obj = resolve_scene_ir(state)
+                assets: Dict[str, Any] = {}
+                if scene_ir_obj is not None and project_path:
+                    assets = await asyncio.to_thread(
+                        forge_scene_assets, scene_ir_obj, project_path
+                    )
+                    if assets:
+                        state["scene_assets"] = assets
+
                 from src.agents.code_generator.godot_templates import template_file_path
 
                 ui_path = template_file_path("ui")
-                if ui_path and ui_path.removeprefix("res://") in code_files:
-                    tscn_text = ensure_hud_layer(tscn_text, ui_path)
+                hud_script = (
+                    ui_path
+                    if ui_path and ui_path.removeprefix("res://") in code_files
+                    else None
+                )
+                tscn_text = build_production_tscn(
+                    scene_desc,
+                    scene_ir=scene_ir_obj,
+                    project_path=project_path,
+                    assets=assets,
+                    hud_script_path=hud_script,
+                    requirements=(state.get("project_context") or {}).get("requirements", ""),
+                )
+                if assets:
+                    editor_path = (project_cfg.get("godot") or {}).get("editor_path", "") or os.getenv(
+                        "GODOT_EDITOR_PATH", ""
+                    )
+                    await asyncio.to_thread(
+                        ensure_texture_import, project_path, editor_path
+                    )
                 name = scene_desc.get("scene_name", "GameScene")
                 # 固定写 scenes/main.tscn：project.godot 的 run/main_scene、
                 # 预览端 _need_build、基线检查与导出端点都只认这个路径
@@ -1316,6 +1383,7 @@ class GameDevWorkflow:
                     "scene_path": state["scene_path"],
                     "object_count": len(scene_desc.get("game_objects", [])),
                     "compile_status": "headless",
+                    "assets_bound": len(assets),
                     **self._preview_meta(state),
                 })
             except Exception as e:

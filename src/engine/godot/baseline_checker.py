@@ -158,6 +158,51 @@ def check_project(project_path: str) -> Dict[str, Any]:
                 missing.append(rel)
     _check("ext_resources", "场景引用的脚本/纹理全部存在", not missing, ",".join(missing[:3]))
 
+    # 13. 资源「消费端」正向检查：磁盘上已有生成贴图，.tscn 却 0 条 Texture2D
+    #     → 资源空转（2026-09-25 起生产路径回归的静默失败形态）。
+    #     无 gen 贴图（离线/stub/未开生图）时不误杀。
+    gen_dir = os.path.join(project_path, "assets", "gen")
+    gen_pngs = [
+        f for f in (os.listdir(gen_dir) if os.path.isdir(gen_dir) else [])
+        if f.lower().endswith(".png")
+    ]
+    tex_ref_count = len(re.findall(r'\[ext_resource type="Texture2D"', tscn))
+    _check(
+        "texture_consumption",
+        "生成贴图已绑定进场景（防资源空转）",
+        (not gen_pngs) or tex_ref_count > 0,
+        f"gen_png={len(gen_pngs)}, tscn_texture2d={tex_ref_count}",
+    )
+
+    # 14. 音效消费端正向检查：有 wav 却无人播放。
+    #     兼容两代消费形态：
+    #       - 新结构：SFX.play / sfx_manager autoload / AudioStreamPlayer
+    #       - 老结构 RUNTIME_SCRIPTS：_sfx() + load("res://assets/sfx/...")
+    sfx_wavs = [
+        f for f in (os.listdir(sfx_dir) if os.path.isdir(sfx_dir) else [])
+        if f.endswith(".wav")
+    ]
+    audio_consumed = (
+        "SFX.play" in new_code
+        or "AudioStreamPlayer" in tscn
+        or "AudioStreamPlayer" in new_code
+        or "sfx_manager" in new_code
+        or "SFX=" in pg
+        or "_sfx(" in new_code
+        or "_sfx(" in gf
+        or "_sfx(" in player
+        or "_sfx(" in pickup
+        or 'assets/sfx' in new_code
+        or 'assets/sfx' in gf
+        or 'assets/sfx' in player
+    )
+    _check(
+        "audio_consumption",
+        "生成音效已接入播放（防 wav 空转）",
+        (not sfx_wavs) or audio_consumed,
+        f"sfx_wav={len(sfx_wavs)}, consumed={audio_consumed}",
+    )
+
     failures = [c for c in checks if not c["ok"]]
     result = {
         "ok": not failures,

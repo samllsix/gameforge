@@ -391,3 +391,105 @@ def test_persisted_scene_ir_json_shape_is_flat():
                            "color", "size", "sprite", "animation"}
     assert not any(isinstance(entity[k], (dict, list)) for k in
                    ("color", "size", "sprite", "animation"))
+
+
+# ═══════════════════════════════════════════════════════════════
+# 8. build_scene_tscn 消费视觉意图（M4-03 第 4 步）
+# ═══════════════════════════════════════════════════════════════
+
+def _tscn_for(entities, **kwargs):
+    from src.engine.godot.scene_to_godot import build_scene_tscn
+    ir = SceneIR(scene_name="GameScene", genre="platformer", entities=entities)
+    return build_scene_tscn(ir, width=320, height=180, **kwargs)
+
+
+def test_build_scene_tscn_consumes_player_color_intent():
+    """无贴图/无帧时，玩家 ColorRect 覆写 IR 声明的天蓝色（而非默认青白）。"""
+    tscn = _tscn_for([EntityIR(name="Player", role="player", color="天蓝")])
+    assert 'parent="Player"]' in tscn or 'parent="Player"' in tscn
+    # sky_blue 归一化 → 0-255 [136,206,235] → Color(0.529, 0.812, 0.922, 1.0)
+    assert "Color(0.529, 0.812, 0.922, 1.0)" in tscn
+    # 默认青白不应出现
+    assert "Color(0.471, 0.863, 1.000, 1.0)" not in tscn
+
+
+def test_build_scene_tscn_consumes_enemy_color_and_size():
+    """敌人无贴图时用 IR 色；size=large 时 ColorRect offset 从 ±14 变为 ±28。"""
+    tscn = _tscn_for([EntityIR(name="Slime", role="enemy", color="暗红", size="large")])
+    # dark_red → [140,13,13] → Color(0.549, 0.051, 0.051, 1.0)
+    assert "Color(0.549, 0.051, 0.051, 1.0)" in tscn
+    # 默认红 [220,80,80] 不应出现
+    assert "Color(0.863, 0.314, 0.314, 1.0)" not in tscn
+    assert 'parent="Enemy1"' in tscn
+    assert "offset_left = -28" in tscn
+    assert "offset_right = 28" in tscn
+    assert "offset_top = -28" in tscn
+    assert "offset_bottom = 28" in tscn
+
+
+def test_build_scene_tscn_uses_default_when_no_intent():
+    """无视觉意图的实体：色块与尺寸与改动前一致（兼容性）。"""
+    tscn = _tscn_for([
+        EntityIR(name="Player", role="player"),
+        EntityIR(name="Slime", role="enemy"),
+    ])
+    assert "Color(0.471, 0.863, 1.000, 1.0)" in tscn   # 玩家默认青白
+    assert "Color(0.863, 0.314, 0.314, 1.0)" in tscn   # 敌人默认红
+    assert "offset_left = -16" in tscn                  # 玩家默认
+    assert "offset_top = -24" in tscn
+    assert "offset_left = -14" in tscn                  # 敌人默认
+    assert "offset_right = 14" in tscn
+
+
+def test_build_scene_tscn_size_scales_sprite_with_offset():
+    """有贴图时 size 意图必须同步缩放 Sprite scale，避免色块/贴图错位。"""
+    assets = {"enemy": "res://assets/gen/enemy.png"}
+    tscn = _tscn_for(
+        [EntityIR(name="Slime", role="enemy", size="large")],
+        assets=assets,
+    )
+    # 有贴图 → 色块透明；尺寸仍随 mult 放大
+    assert "Color(1.000, 1.000, 1.000, 0.0)" in tscn
+    assert "offset_left = -28" in tscn
+    # Sprite scale 从 28/512≈0.0547 → 28/512*2≈0.1094
+    assert "0.1094" in tscn
+    assert "Vector2(28, 28)" in tscn  # Sprite 中心同步放大
+
+
+def test_build_scene_tscn_illegal_color_falls_back_to_default():
+    """非法色名不炸，回退 role 默认色。"""
+    tscn = _tscn_for([EntityIR(name="Slime", role="enemy", color="炫彩滥炸黑")])
+    assert "Color(0.863, 0.314, 0.314, 1.0)" in tscn
+
+
+def test_build_scene_tscn_grid_genre_ignores_visual_fields():
+    """grid 品类带视觉字段：实体不进场景树，意图不落到色块，.tscn 不炸。
+
+    注意：grid 品类仍可能因 `player_count` 兜底生成一个 Player 节点（既有行为），
+    但不得因 IR 视觉意图被染色/放大。
+    """
+    from src.engine.godot.scene_to_godot import build_scene_tscn
+    ir = SceneIR(
+        scene_name="GameScene", genre="snake",
+        entities=[
+            EntityIR(name="Snake", role="player", color="绿", size="large"),
+            EntityIR(name="S", role="enemy", color="红", size="large"),
+        ],
+    )
+    tscn = build_scene_tscn(ir, width=320, height=180)
+    assert "Enemy1" not in tscn
+    assert "GridGame" in tscn
+    # 视觉意图被忽略：不出现绿/红角色色，尺寸保持默认 ±16
+    assert "Color(0.200, 0.800, 0.300, 1.0)" not in tscn  # green
+    assert "Color(0.900, 0.100, 0.100, 1.0)" not in tscn  # red
+    if "PlayerVisual" in tscn:
+        assert "offset_left = -16" in tscn  # large 未生效
+
+
+def test_build_scene_tscn_animation_intent_is_ir_only_in_tscn():
+    """animation 本期仅 IR 携带：.tscn 侧不因 animation 字段新增 AnimatedSprite2D。"""
+    tscn = _tscn_for([
+        EntityIR(name="Player", role="player", animation="bob"),
+        EntityIR(name="Slime", role="enemy", animation="bob"),
+    ])
+    assert "AnimatedSprite2D" not in tscn

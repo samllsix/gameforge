@@ -37,7 +37,8 @@ def ir_to_scene_description(
 
     for entity in ir.entities:
         positions = _compute_positions(
-            entity, entity_index, total_entities, ir.layout, ir.camera.mode
+            entity, entity_index, total_entities, ir.layout, ir.camera.mode,
+            genre=getattr(ir, "genre", "") or "",
         )
         for i in range(entity.count):
             pos = positions[i] if i < len(positions) else positions[-1]
@@ -73,10 +74,16 @@ def _compute_positions(
     total: int,
     layout: str,
     camera_mode: str,
+    genre: str = "",
 ) -> List[Tuple[float, float, float]]:
-    """根据 layout 和 spawn_zone 计算每个实例的世界坐标。"""
+    """根据 layout 和 spawn_zone 计算每个实例的世界坐标。
+
+    M4-05：坐标参数化——同品类/同实体名在不同 run 会得到可复现但不同的
+    布局（由 genre+name+index 哈希驱动），避免「每次生成都一模一样」。
+    """
     is_2d = "2d" in camera_mode or "side" in camera_mode
     positions = []
+    rng = _layout_rng(genre, entity.name, global_index, layout)
 
     for i in range(entity.count):
         idx = global_index + i
@@ -103,9 +110,28 @@ def _compute_positions(
             y = _zone_y(entity.spawn_zone, is_2d)
             z = 0 if is_2d else i * 2.0
 
+        # M4-05：在网格/线性布局上叠加确定性抖动（ground 等大块保持稳定）
+        if entity.role not in ("ground", "boundary", "manager") and total > 1:
+            jitter = 0.35
+            x += rng.uniform(-jitter, jitter)
+            if is_2d and entity.role not in ("player",):
+                y += rng.uniform(-0.15, 0.25)
+            elif not is_2d:
+                z += rng.uniform(-jitter, jitter)
+
         positions.append((round(x, 2), round(y, 2), round(z, 2)))
 
     return positions
+
+
+def _layout_rng(genre: str, name: str, index: int, layout: str):
+    """确定性 RNG：同 (genre, name, index, layout) 跨 run 稳定，不同实体不撞。"""
+    import hashlib
+    import random
+
+    key = f"{genre}|{name}|{index}|{layout}".encode("utf-8")
+    seed = int(hashlib.md5(key).hexdigest()[:8], 16)
+    return random.Random(seed)
 
 
 def _zone_x(zone: str) -> float:

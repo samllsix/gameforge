@@ -183,7 +183,16 @@ def ensure_release_packaging(project_path: str) -> Dict[str, Any]:
     # 4) wav 的 .import 桩
     result["import_stubs"] = _write_import_stubs(project_path)
 
-    if any(result.values()):
+    # 5) 音效消费端：SFX autoload + 向 scripts 注入 SFX.play（新结构路径）
+    try:
+        from src.engine.godot.scene_asset_wiring import ensure_audio_consumption
+
+        ensure_audio_consumption(project_path)
+        result["audio_wired"] = True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("packaging_kit.audio_wiring_failed", error=str(e))
+
+    if any(v for k, v in result.items() if k not in ("import_stubs",)):
         logger.info("packaging_kit.ensured", **result)
     return result
 
