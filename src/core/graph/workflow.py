@@ -1592,7 +1592,11 @@ class GameDevWorkflow:
             "error_log": [],
             "scene_description": None,
             "scene_status": "pending",
+            "scene_path": None,
             "scene_error": None,
+            "asset_plan": None,
+            "review_result": None,
+            "final_review_result": None,
             "game_design_model": None,
             "file_metadata": {},
             "validation_result": None,
@@ -2012,8 +2016,40 @@ class GameDevWorkflow:
         await self._post_process(ctx.state, ctx.emit)
 
     async def _phase_godot(self, ctx: "_PipelineContext") -> None:
-        if ctx.state.get("scene_status") in (None, "pending", "skipped"):
+        status = ctx.state.get("scene_status")
+        if status in (None, "pending", "skipped"):
             await self._try_godot_pipeline(ctx.state, ctx.emit)
+            return
+        # 场景节点已经把 .tscn 写好时，构建阶段不再重跑。
+        # 仍要把 project.godot 和本次生成的脚本补到同一目录：
+        # gd-guard 把「有脚本但没有 project.godot」判成拦截，冒烟也要 res:// 主场景。
+        if status == "built":
+            self._handoff_built_project(ctx.state)
+
+    def _handoff_built_project(self, state: GameDevState) -> None:
+        """场景已落盘后，把工程骨架和生成脚本交到闸门与冒烟能读到的位置。"""
+        cfg = self._godot_project_config(state)
+        if not cfg:
+            return
+        project_path = (cfg.get("godot") or {}).get("project_path") or ""
+        if not project_path or not os.path.isdir(project_path):
+            return
+        from pathlib import Path
+
+        self._ensure_project_skeleton(Path(project_path), state)
+
+        files: Dict[str, str] = {}
+        for rel, content in (state.get("code_generated") or {}).items():
+            if isinstance(rel, str) and isinstance(content, str) and rel.endswith(".gd"):
+                files[rel] = content
+        if files:
+            from src.engine.godot import GodotEditor
+
+            GodotEditor(cfg).import_files(files)
+
+        main_scene = os.path.join(project_path, "scenes", "main.tscn")
+        if os.path.isfile(main_scene):
+            state["scene_path"] = "res://scenes/main.tscn"
 
     async def _phase_verify(self, ctx: "_PipelineContext") -> None:
         ctx.blocked, ctx.smoke_summary = await self._run_verification_chain(

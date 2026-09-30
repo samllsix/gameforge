@@ -117,22 +117,32 @@ class SceneGeneratorAgent(BaseAgent):
             with open(tscn_path, "w", encoding="utf-8") as f:
                 f.write(tscn_text)
 
-            main_tscn_path = os.path.join(scenes_dir, "Main.tscn")
-            with open(main_tscn_path, "w", encoding="utf-8") as f:
-                f.write(tscn_text)
+            # 下游 project.godot、预览、基线、导出只认 scenes/main.tscn。
+            # 用小写文件名，避免在区分大小写的系统上和 Main.tscn 变成两个文件。
+            main_tscn_path = os.path.join(scenes_dir, "main.tscn")
+            if os.path.abspath(main_tscn_path) != os.path.abspath(tscn_path):
+                with open(main_tscn_path, "w", encoding="utf-8") as f:
+                    f.write(tscn_text)
+
+            project_godot = os.path.join(project_path, "project.godot")
+            if not os.path.isfile(project_godot):
+                from src.engine.godot.scene_to_godot import _minimal_project_godot
+
+                with open(project_godot, "w", encoding="utf-8") as f:
+                    f.write(_minimal_project_godot(scene_name))
 
             if not sandbox_task:
                 self._ensure_script_stubs(scene_desc, project_path)
 
             self.log_action("scene_tscn_written_to_disk", {
-                "path": tscn_path, "size": len(tscn_text),
+                "path": main_tscn_path, "size": len(tscn_text),
                 "object_count": len(scene_desc.get("game_objects", [])),
             })
             return {
                 "scene_status": "built",
                 "scene_description": scene_desc,
                 "scene_ir": scene_ir,
-                "scene_path": tscn_path,
+                "scene_path": "res://scenes/main.tscn",
                 "object_count": len(scene_desc.get("game_objects", [])),
                 "compile_status": "skipped",
                 "compile_errors": [],

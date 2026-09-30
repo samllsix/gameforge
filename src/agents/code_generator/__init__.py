@@ -832,22 +832,45 @@ func _process(delta: float) -> void:
                 new_code = {art["file_path"]: art["content"] for art in code_artifacts}
 
         # Phase 5: fix（DebuggerAgent 统一反馈接口，仅 review 失败或验证错误时）
+        # Debugger 读的是 state["code_generated"]。本任务的新文件还在 new_code 里，
+        # 先并进去，否则修的是上一轮的旧代码。
+        state["code_generated"] = {**state.get("code_generated", {}), **new_code}
         error_log = []
         if not review_result.get("passed", True):
             error_log.extend(review_result.get("blocking_issues", []))
         error_log.extend(warnings)
 
+        fix_delta: List[Dict[str, Any]] = []
+        fix_attempts = state.get("fix_attempts", 0)
         if error_log:
+            prior_history = list(state.get("fix_history") or [])
             fix_result = await self.debugger.submit_feedback(
                 state, error_log, source="pipeline"
             )
-            state.update(fix_result)
+            fixed_code = fix_result.get("code_generated") or {}
+            for path, content in fixed_code.items():
+                if path.endswith(".gd"):
+                    new_code[path] = content
+            for art in code_artifacts:
+                path = art.get("file_path")
+                if path in new_code:
+                    art["content"] = new_code[path]
+            # submit_feedback 返回的是「旧历史 + 本条」。fix_history 在图上是
+            # 追加 reducer，这里只能交回新增的那几条，否则历史会被拼两遍。
+            returned_history = list(fix_result.get("fix_history") or [])
+            if len(returned_history) >= len(prior_history):
+                fix_delta = returned_history[len(prior_history):]
+            else:
+                fix_delta = returned_history
+            fix_attempts = fix_result.get("fix_attempts", fix_attempts)
+            state["code_generated"] = {**state.get("code_generated", {}), **new_code}
+            state["fix_attempts"] = fix_attempts
 
         # Phase 6: final_check（MainReviewerAgent）
         final_check = await self.main_reviewer.final_check(state, code_artifacts)
         state["final_review_result"] = final_check
 
-        return {
+        result: Dict[str, Any] = {
             "code_generated": new_code,
             "code_artifacts": code_artifacts,
             "task_plan": task_plan,
@@ -855,7 +878,11 @@ func _process(delta: float) -> void:
             "warnings": warnings,
             "review_result": review_result,
             "final_review_result": final_check,
+            "fix_attempts": fix_attempts,
         }
+        if fix_delta:
+            result["fix_history"] = fix_delta
+        return result
 
     def _get_current_task(self, state: GameDevState) -> Optional[Dict[str, Any]]:
         """从 state 中提取当前任务。"""

@@ -188,6 +188,71 @@ class TestWorkflowFeedbackInterface:
         assert out["review_result"]["passed"] is True
         assert out["final_review_result"]["passed"] is True
 
+    def test_pipeline_returns_debugger_fix_not_the_pre_fix_code(self):
+        """审查失败时，交回主图的是修复后的代码和新增的一条修复记录。
+
+        fix_history 在图上是追加合并，返回值只能带本轮新增，不能带上旧历史。
+        """
+        from src.agents.code_generator import CodeGeneratorAgent
+
+        class _Stub:
+            def __init__(self):
+                self.agent_config = {}
+                self.seen_code = None
+
+            async def review(self, state, artifacts):
+                return {"passed": False, "needs_refactor": False, "blocking_issues": ["解析错误"]}
+
+            async def refactor(self, state, artifacts, review):
+                return artifacts
+
+            async def generate_tests(self, state, artifacts):
+                return []
+
+            async def final_check(self, state, artifacts):
+                self.final_content = artifacts[0]["content"]
+                return {"passed": True}
+
+            async def submit_feedback(self, state, error_log, source="pipeline"):
+                self.seen_code = dict(state.get("code_generated") or {})
+                fixed = dict(self.seen_code)
+                fixed["res://scripts/a.gd"] = "extends Node\n# fixed\n"
+                return {
+                    "code_generated": fixed,
+                    "fix_history": list(state.get("fix_history") or []) + [
+                        {"source": source, "success": True}
+                    ],
+                    "fix_attempts": state.get("fix_attempts", 0) + 1,
+                }
+
+        agent = CodeGeneratorAgent({})
+        stub = _Stub()
+        agent.reviewer = stub
+        agent.refactor_agent = stub
+        agent.test_generator = stub
+        agent.main_reviewer = stub
+        agent.debugger = stub
+
+        async def _fake_generate(state, task):
+            return _artifacts_stub()
+
+        agent.generate = _fake_generate
+        state = {
+            "current_task_id": "task_001",
+            "task_plan": [{"id": "task_001", "type": "code", "status": "pending"}],
+            "code_generated": {"res://scripts/old.gd": "extends Node\n"},
+            "fix_history": [{"source": "older", "success": True}],
+            "fix_attempts": 2,
+            "game_design_model": {},
+        }
+        out = asyncio.run(agent.run_pipeline(state))
+
+        assert "res://scripts/a.gd" in stub.seen_code
+        assert out["code_generated"]["res://scripts/a.gd"] == "extends Node\n# fixed\n"
+        assert out["fix_history"] == [{"source": "pipeline", "success": True}]
+        assert out["fix_attempts"] == 3
+        assert stub.final_content == "extends Node\n# fixed\n"
+
 
 def _artifacts_stub():
     return [{

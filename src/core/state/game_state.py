@@ -227,6 +227,9 @@ class GameDevState(TypedDict):
     scene_description: Optional[Dict[str, Any]]
     scene_status: str
     scene_error: Optional[str]
+    # 冒烟 / 试玩 / 前端 complete 事件都读这个路径。必须是图通道，
+    # 否则场景节点返回的 res:// 路径在主图结束时被丢掉，后续阶段全部跳过。
+    scene_path: Optional[str]
     # M2-06（期二·项4）：scene 任务归队图内分发后，以下字段经图通道回传
     # （此前由图外并行任务写外层 dict 再合并回来——LangGraph 会静默丢弃
     # 未声明通道的返回键，scene_ir 丢失会直接打断预览与配方沉淀）
@@ -240,6 +243,9 @@ class GameDevState(TypedDict):
     # Game Design Model — 游戏整体设计模型
     game_design_model: Optional[Dict[str, Any]]
 
+    # Planner 的素材计划。未声明时节点返回值到不了下游。
+    asset_plan: Optional[Dict[str, Any]]
+
     # Game Spec — Requirement Analyzer 输出的结构化需求规格（DSL）
     game_spec: Optional[Dict[str, Any]]
 
@@ -252,6 +258,9 @@ class GameDevState(TypedDict):
     # 主审查：代码二次审查与游戏设计审查
     main_review_result: Optional[Dict[str, Any]]
     design_review_result: Optional[Dict[str, Any]]
+    # 代码流水线的审查结果。节点返回后要留在状态里，生成历史和后续任务才读得到。
+    review_result: Optional[Dict[str, Any]]
+    final_review_result: Optional[Dict[str, Any]]
 
     # 警告 — reducer: 列表追加
     warnings: Annotated[List[str], add]

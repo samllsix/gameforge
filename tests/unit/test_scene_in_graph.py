@@ -149,6 +149,69 @@ async def _raising_execute(state, **kwargs):
     raise RuntimeError("model down")
 
 
+class TestBuiltSceneHandoff:
+    def test_built_status_still_writes_project_and_scripts(self):
+        """scene_status=built 不再跳过工程交接：补 project.godot、落下生成脚本、scene_path 改为 res://。"""
+        from src.core import paths
+        from src.core.graph.workflow import _PipelineContext
+
+        wf = GameDevWorkflow(_minimal_cfg())
+        pid = "built_handoff"
+        project = paths.ensure_project_dir(pid)
+        (project / "scenes").mkdir(parents=True, exist_ok=True)
+        (project / "scenes" / "main.tscn").write_text("[gd_scene format=3]\n", encoding="utf-8")
+        state = {
+            "project_context": {"project_name": pid, "requirements": "平台跳跃", "engine": "godot"},
+            "scene_status": "built",
+            "scene_path": r"D:\abs\GameScene.tscn",
+            "code_generated": {
+                "res://scripts/player/player_controller.gd": "extends CharacterBody2D\n",
+            },
+        }
+        ctx = _PipelineContext(state, None, False, 0)
+        asyncio.run(wf._phase_godot(ctx))
+
+        text = (project / "project.godot").read_text(encoding="utf-8")
+        assert 'run/main_scene="res://scenes/main.tscn"' in text
+        script = project / "scripts" / "player" / "player_controller.gd"
+        assert script.read_text(encoding="utf-8") == "extends CharacterBody2D\n"
+        assert state["scene_path"] == "res://scenes/main.tscn"
+
+
+class TestStateChannels:
+    def test_declared_channels_survive_one_node(self):
+        """scene_path / review_result / asset_plan 是图通道，节点返回后还在。"""
+        from langgraph.graph import END, StateGraph
+
+        from src.core.state.game_state import GameDevState
+
+        def _node(state):
+            return {
+                "scene_path": "res://scenes/main.tscn",
+                "review_result": {"passed": True},
+                "final_review_result": {"passed": True},
+                "asset_plan": {"sprites": ["player"]},
+            }
+
+        graph = StateGraph(GameDevState)
+        graph.add_node("n", _node)
+        graph.set_entry_point("n")
+        graph.add_edge("n", END)
+        out = asyncio.run(graph.compile().ainvoke({
+            "task_plan": [],
+            "current_task_id": None,
+            "code_generated": {},
+            "current_phase": "initialized",
+            "is_complete": False,
+            "project_context": {},
+            "scene_status": "pending",
+        }))
+        assert out["scene_path"] == "res://scenes/main.tscn"
+        assert out["review_result"]["passed"] is True
+        assert out["final_review_result"]["passed"] is True
+        assert out["asset_plan"]["sprites"] == ["player"]
+
+
 class TestPlannerAlwaysCreatesSceneTask:
     def test_scene_task_present_without_scenes_field(self):
         """GDM 没有 scenes 字段时也建 scene 任务——场景生成由需求+GDM 驱动。"""

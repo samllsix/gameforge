@@ -266,9 +266,13 @@ def test_disk_fallback_writes_to_projects_dir_not_cwd(monkeypatch, tmp_path):
     result = asyncio.run(agent.execute(state))
 
     assert result["scene_status"] == "built"
-    scenes = projects_root / "brick_breaker_test" / "scenes"
+    assert result["scene_path"] == "res://scenes/main.tscn"
+    project = projects_root / "brick_breaker_test"
+    scenes = project / "scenes"
     assert (scenes / "M601RegressionScene.tscn").is_file(), f".tscn 应落 {scenes}"
-    assert (scenes / "Main.tscn").is_file(), "主场景必须统一为 main.tscn（小写）"
+    assert (scenes / "main.tscn").is_file(), "主场景必须是 scenes/main.tscn"
+    project_godot = (project / "project.godot").read_text(encoding="utf-8")
+    assert 'run/main_scene="res://scenes/main.tscn"' in project_godot
     # 陷阱目录与进程 cwd 都不得被写入
     assert not (trap_dir / "scenes").exists(), "不得写 GODOT_PROJECT_PATH 指向的目录"
     assert not (Path.cwd() / "scenes" / "M601RegressionScene.tscn").exists(), "不得写进程工作目录"
