@@ -114,7 +114,7 @@ async def test_workflow_recipe_hit_skips_main_graph():
 
     called = {"post_process": False, "pipeline": False}
 
-    async def fake_post(state, scene_task, event_callback=None):
+    async def fake_post(state, event_callback=None):
         called["post_process"] = True
 
     async def fake_pipeline(state, event_callback=None):
@@ -146,7 +146,7 @@ async def test_workflow_recipe_miss_returns_none():
     _save_recipe_raw(wf.recipe_store, "2D平台跳跃 玩家")
     state = {"project_context": {"requirements": "塔防 建塔 敌人"}, "code_generated": {}, "warnings": []}
     # 未命中：不应触发 post_process
-    async def fake_post(state, scene_task, event_callback=None):
+    async def fake_post(state, event_callback=None):
         raise AssertionError("不应进入后处理")
     wf._post_process = fake_post
     result = await wf._run_recipe(state, None)
@@ -287,3 +287,83 @@ def test_resolve_preview_project_id_truncates_to_64():
     long_name = "a" * 100
     pid = wf._resolve_preview_project_id({"project_context": {"project_name": long_name}})
     assert len(pid) == 64
+
+def _save_recipe_with_ir(store: RecipeStore, requirements: str, title: str = "Demo"):
+    """构造带 Scene IR 的配方：IR 缺失会让预览端回退到通用主题（品类错配）。"""
+    state = {
+        "runnable": True,
+        "project_context": {"requirements": requirements},
+        "game_design_model": {"game_title": title, "genre": "platformer"},
+        "task_plan": [{"id": "task_001", "name": "实现Player控制器", "status": "completed"}],
+        "code_generated": {"res://scripts/player/player_controller.gd": "extends CharacterBody2D\n"},
+        "scene_description": {"scene_name": "GameScene", "game_objects": []},
+        "scene_ir": {
+            "scene_name": "GameScene",
+            "genre": "platformer",
+            "theme": "sky_blue",
+            "entities": [{"type": "player", "count": 1}],
+        },
+    }
+    assert store.save_recipe(state) is True
+    return state
+
+
+def test_recipe_carries_scene_ir(tmp_path):
+    """契约：配方必须带 scene_ir。
+
+    配方命中时不跑场景生成，IR 只能跟着配方走；缺失会让预览端点
+    回退到 default_scene_ir(platformer)，射击类需求也显示成平台跳跃。
+    """
+    store = RecipeStore(storage_dir=str(tmp_path))
+    _save_recipe_with_ir(store, "制作一个2D平台跳跃游戏，含玩家、敌人、金币")
+    hit = store.search("制作一个2D平台跳跃游戏，含玩家、敌人、金币")
+    assert hit is not None
+    assert hit["scene_ir"]["genre"] == "platformer"
+    assert len(hit["scene_ir"]["entities"]) == 1
+
+
+def test_apply_recipe_restores_scene_ir(tmp_path):
+    """契约：apply_recipe 把 scene_ir 铺回 state（历史配方无该字段时为 None）。"""
+    store = RecipeStore(storage_dir=str(tmp_path))
+    _save_recipe_with_ir(store, "制作一个2D平台跳跃游戏，含玩家、敌人、金币")
+    hit = store.search("制作一个2D平台跳跃游戏，含玩家、敌人、金币")
+
+    state = {}
+    RecipeStore.apply_recipe(state, hit)
+    assert state["scene_ir"]["theme"] == "sky_blue"
+
+    # 历史配方（无 scene_ir 字段）注入后应为 None，调用方据此跳过落盘
+    legacy = {"requirements": "x", "code_files": {}, "scene_description": None}
+    legacy_state = {}
+    RecipeStore.apply_recipe(legacy_state, legacy)
+    assert legacy_state["scene_ir"] is None
+
+
+def test_scene_ir_flows_through_graph_channel():
+    """M2-06 新契约：scene_ir 是 GameDevState 的声明通道，由图内 scene 任务
+    回传，不再依赖 run / run_with_streaming 的"图外→图内"合并名单。
+
+    历史 bug：场景生成跑在 LangGraph 之外（写 ainvoke 前的原始 dict），
+    图返回的是通道快照；不把 scene_ir 并进快照，_bake_if_verified 就存不到
+    配方里，表现为"首次运行能落盘、第二次命中配方反而没有 IR"。
+    归队后根因消除——这里锁死两点防止回退：
+    1. scene_ir 是声明通道（图快照自带该字段，无需任何合并）
+    2. workflow 源码里不再有图外 create_task(_run_scene_generation)
+    """
+    import inspect
+
+    from src.core.graph import workflow as wf_mod
+    from src.core.state.game_state import GameDevState
+
+    # 1) 声明通道：TypedDict 的 __annotations__ 含 scene_ir
+    assert "scene_ir" in GameDevState.__annotations__, (
+        "scene_ir 必须是 GameDevState 通道，否则 LangGraph 会静默丢弃该字段"
+    )
+
+    # 2) 图外并行路径已退役
+    src = inspect.getsource(wf_mod)
+    assert "create_task(\n            self._run_scene_generation" not in src, (
+        "scene 生成不得再跑图外并行（双份真相源 + 合并 hack 的根因）"
+    )
+    # scene 任务走图内分发
+    assert "_run_scene_task" in src and "TaskType.SCENE.value" in src

@@ -244,6 +244,73 @@ def slime_template(body: str = "#88dd66", eye: str = "#222244") -> CharacterTemp
     )
 
 
+def _pad_cells(cells: List[str]) -> List[str]:
+    width = max((len(row) for row in cells), default=0)
+    return [row.ljust(width, ".") for row in cells]
+
+
+def _stride_feet(cells: List[str]) -> List[str]:
+    """把左右脚往两侧迈开。两只脚同色，只交换代号看不出差别。"""
+    rows = _pad_cells(cells)
+    stepped: List[str] = []
+    for row in rows:
+        if "4" not in row and "5" not in row:
+            stepped.append(row)
+            continue
+        moved = ["."] * len(row)
+        for index, cell in enumerate(row):
+            if cell == "4" and index > 0:
+                moved[index - 1] = "4"
+            elif cell == "5" and index + 1 < len(row):
+                moved[index + 1] = "5"
+            elif cell not in {"4", "5"}:
+                moved[index] = cell
+        stepped.append("".join(moved))
+    return stepped
+
+
+def _reshape_body(cells: List[str], stretch: bool) -> List[str]:
+    """增减一行躯干。平移会被切帧时的包围盒居中抵消，所以改的是身体比例。"""
+    rows = _pad_cells(cells)
+    body_rows = [index for index, row in enumerate(rows) if "1" in row]
+    if not body_rows:
+        return rows
+    if stretch:
+        index = body_rows[0]
+        return rows[:index] + [rows[index]] + rows[index:]
+    index = body_rows[len(body_rows) // 2]
+    return rows[:index] + rows[index + 1:]
+
+
+def pose_sequence(
+    name: str = "humanoid",
+    action: str = "idle",
+    frame_count: int = 2,
+) -> List[PoseGrid]:
+    """按动作展开姿态帧。run 用步行腿交换，jump 用下蹲/腾空，idle 用呼吸起伏。"""
+    if frame_count <= 0:
+        return []
+    action_key = {"run": "walk", "jump": "idle"}.get(action, action)
+    template = get_template(name)
+    base = template.poses.get(action_key) or template.poses.get("idle")
+    if base is None:
+        return []
+    frames: List[PoseGrid] = []
+    for index in range(frame_count):
+        cells = list(base.cells)
+        if action in {"run", "walk"} and index % 4 >= 2:
+            cells = _stride_feet(cells)
+        elif action == "jump":
+            cells = _reshape_body(cells, stretch=index % 2 == 1)
+        elif action == "idle" and index % 2 == 1:
+            cells = _reshape_body(cells, stretch=False)
+        else:
+            cells = _pad_cells(cells)
+        width = max((len(row) for row in cells), default=0)
+        frames.append(PoseGrid(cells=cells, width=width, height=len(cells)))
+    return frames
+
+
 def get_template(name: str, **kwargs) -> CharacterTemplate:
     """根据名称分发模板"""
     if name == "humanoid":

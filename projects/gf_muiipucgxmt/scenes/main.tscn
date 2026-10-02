@@ -1,0 +1,1541 @@
+[gd_scene load_steps=1 format=3]
+
+[node name="GameScene" type="Node2D"]
+
+[node name="Background" type="ColorRect" parent="."]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -320.0
+offset_top = -180.0
+offset_right = 320.0
+offset_bottom = 180.0
+color = Color(1.0, 0.6, 0.3, 1.0)
+z_index = -100
+mouse_filter = 2
+
+[node name="Camera" type="Camera2D" parent="."]
+zoom = Vector2(0.3, 0.3)
+position = Vector2(0.0, 10.0)
+
+[node name="Light" type="DirectionalLight2D" parent="."]
+energy = 1.0
+
+[node name="Player" type="CharacterBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Player"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.2, 0.5, 1.0, 1.0)
+mouse_filter = 2
+
+[node name="GridManager" type="Node" parent="."]
+
+[node name="Tile1" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile2" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile3" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile3"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile4" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile4"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile5" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile5"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile6" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile6"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile7" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile7"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile8" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile8"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile9" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile9"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile10" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile10"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile11" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile11"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile12" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile12"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile13" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile13"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile14" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile14"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile15" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile15"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile16" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile16"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile17" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile17"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile18" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile18"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile19" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile19"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile20" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile20"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile21" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile21"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile22" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile22"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile23" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile23"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile24" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile24"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile25" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile25"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile26" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile26"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile27" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile27"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile28" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile28"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile29" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile29"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile30" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile30"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile31" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile31"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile32" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile32"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile33" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile33"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile34" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile34"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile35" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile35"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile36" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile36"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile37" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile37"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile38" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile38"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile39" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile39"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile40" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile40"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile41" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile41"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile42" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile42"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile43" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile43"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile44" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile44"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile45" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile45"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile46" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile46"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile47" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile47"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile48" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile48"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile49" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile49"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile50" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile50"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile51" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile51"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile52" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile52"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile53" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile53"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile54" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile54"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile55" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile55"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile56" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile56"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile57" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile57"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile58" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile58"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile59" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile59"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile60" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile60"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile61" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile61"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile62" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile62"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile63" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile63"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile64" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile64"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile65" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile65"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile66" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile66"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile67" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile67"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile68" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile68"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile69" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile69"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile70" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile70"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile71" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile71"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile72" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile72"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile73" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile73"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile74" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile74"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile75" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile75"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile76" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile76"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile77" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile77"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile78" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile78"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile79" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile79"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile80" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile80"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile81" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile81"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile82" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile82"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile83" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile83"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile84" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile84"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile85" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile85"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile86" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile86"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile87" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile87"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile88" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile88"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile89" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile89"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile90" type="StaticBody2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile90"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile91" type="StaticBody2D" parent="."]
+position = Vector2(-4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile91"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile92" type="StaticBody2D" parent="."]
+position = Vector2(-1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile92"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile93" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile93"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile94" type="StaticBody2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile94"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile95" type="StaticBody2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile95"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile96" type="StaticBody2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile96"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile97" type="StaticBody2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile97"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile98" type="StaticBody2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile98"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile99" type="StaticBody2D" parent="."]
+position = Vector2(-13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile99"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Tile100" type="StaticBody2D" parent="."]
+position = Vector2(-10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tile100"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="MineSpawner" type="Node2D" parent="."]
+position = Vector2(-7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="MineSpawner"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.7, 0.7, 0.7, 1.0)
+mouse_filter = 2
+
+[node name="UIManager" type="Node" parent="."]
+
+[node name="EditorManager" type="Node" parent="."]
+
+[node name="Boundary" type="StaticBody2D" parent="."]
+position = Vector2(1.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Boundary"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.7, 0.7, 0.7, 1.0)
+mouse_filter = 2
+
+[node name="Decoration1" type="Node2D" parent="."]
+position = Vector2(4.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Decoration1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -1.0
+offset_right = 0.5
+offset_bottom = 1.0
+color = Color(0.13, 0.55, 0.13, 1.0)
+mouse_filter = 2
+
+[node name="Decoration2" type="Node2D" parent="."]
+position = Vector2(7.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Decoration2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -1.0
+offset_right = 0.5
+offset_bottom = 1.0
+color = Color(0.13, 0.55, 0.13, 1.0)
+mouse_filter = 2
+
+[node name="Decoration3" type="Node2D" parent="."]
+position = Vector2(10.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Decoration3"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -1.0
+offset_right = 0.5
+offset_bottom = 1.0
+color = Color(0.13, 0.55, 0.13, 1.0)
+mouse_filter = 2
+
+[node name="Decoration4" type="Node2D" parent="."]
+position = Vector2(13.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Decoration4"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -1.0
+offset_right = 0.5
+offset_bottom = 1.0
+color = Color(0.13, 0.55, 0.13, 1.0)
+mouse_filter = 2
+
+[node name="Decoration5" type="Node2D" parent="."]
+position = Vector2(-16.5, 0.0)
+[node name="Mesh" type="ColorRect" parent="Decoration5"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -1.0
+offset_right = 0.5
+offset_bottom = 1.0
+color = Color(0.13, 0.55, 0.13, 1.0)
+mouse_filter = 2

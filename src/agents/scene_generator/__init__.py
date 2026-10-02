@@ -1,41 +1,38 @@
-﻿"""GameForge - 场景生成Agent
+"""GameForge - 场景生成Agent
 
-分析游戏需求和任务计划，生成 Godot 场景描述并发送到 Godot Editor 构建场景。
-与代码生成并行执行，不阻塞主workflow。
+分析游戏需求和任务计划，生成 Godot 场景描述，并由 Python 侧构建合法 .tscn
+落盘到项目目录。与代码生成并行执行，不阻塞主workflow。
 """
 
 import asyncio
 import json
+import os
 import re
 from typing import Any, Dict, List, Optional
 
 import structlog
 
 from src.agents.base import BaseAgent
+from src.core import paths
 from src.core.state.game_state import GameDevState, AgentType
-from src.engine.godot.godot_http_client import GodotHTTPClient
 
 logger = structlog.get_logger()
 
 
 class SceneGeneratorAgent(BaseAgent):
-    """场景生成Agent - 生成 Godot 场景描述并发送到 Godot Editor"""
+    """场景生成Agent - 生成 Godot 场景描述并构建 .tscn 落盘"""
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(AgentType.SCENE_GENERATOR, config)
         godot_config = config.get("godot", {})
         self.auto_build_scene = godot_config.get("auto_build_scene", False)
-        self.godot_client = GodotHTTPClient(
-            base_url=f"http://{godot_config.get('host', 'localhost')}:{godot_config.get('http_port', 8765)}",
-            timeout=60.0,
-        )
 
     async def execute(self, state: GameDevState, **kwargs) -> Dict[str, Any]:
         """执行场景生成
 
-        始终生成场景描述JSON，无论 Godot Editor 是否在线。
-        仅在 auto_build_scene=True 且 Godot 在线时才发送构建；
-        Python 侧会先构建合法 .tscn 文本并交由插件落盘。
+        始终生成场景描述JSON。auto_build_scene=True 时由 Python 侧构建合法
+        .tscn 并落盘到项目目录（M6-03/04：8765 编辑器插件通路已移除，
+        "构建 → 写盘"收敩为一条路）。
 
         Args:
             state: 当前游戏开发状态
@@ -50,7 +47,7 @@ class SceneGeneratorAgent(BaseAgent):
         file_metadata = state.get("file_metadata", {})
 
         if engine != "godot":
-            return {"scene_status": "skipped", "scene_skip_reason": "unsupported_engine", "message": "仅支持 Godot 引擎场景生成"}
+            return {"scene_status": "skipped", "scene_skip_reason": "unsupported_engine", "scene_ir": None, "message": "仅支持 Godot 引擎场景生成"}
 
         # Step 1: Always generate scene description first
         self.log_action("generating_scene_description", {
@@ -60,10 +57,10 @@ class SceneGeneratorAgent(BaseAgent):
             "metadata_files": len(file_metadata),
         })
 
-        scene_desc = await self._generate_scene_description(requirements, task_plan, engine, gdm, file_metadata)
+        scene_desc, scene_ir = await self._generate_scene_description(requirements, task_plan, engine, gdm, file_metadata)
 
         if scene_desc is None:
-            return {"scene_status": "error", "scene_error": "LLM未能生成有效的场景描述"}
+            return {"scene_status": "error", "scene_error": "LLM未能生成有效的场景描述", "scene_ir": scene_ir}
 
         # Step 2: Check if auto_build is enabled
         if not self.auto_build_scene:
@@ -72,78 +69,11 @@ class SceneGeneratorAgent(BaseAgent):
                 "scene_status": "skipped",
                 "scene_skip_reason": "auto_build_disabled",
                 "scene_description": scene_desc,
+                "scene_ir": scene_ir,
                 "message": "场景描述已生成，自动构建已关闭（godot.auto_build_scene=false）",
             }
 
-        # Step 3: Check Godot Editor health
-        is_alive = await self.godot_client.check_health()
-        if not is_alive:
-            self.log_action("godot_http_unavailable_fallback_to_disk", {})
-            tscn_text = None
-            try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder
-                tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
-            except Exception as e:
-                self.log_error("scene_tscn_build_failed_fallback", {"error": str(e)})
-
-            if tscn_text:
-                import os
-                godot_config = self.config.get("godot", {})
-                project_path = godot_config.get("project_path", "")
-                if not project_path or project_path.startswith("${"):
-                    project_path = os.getenv("GODOT_PROJECT_PATH", os.getcwd())
-                scenes_dir = os.path.join(project_path, "scenes")
-                os.makedirs(scenes_dir, exist_ok=True)
-                scene_name = scene_desc.get("scene_name", "GameScene")
-                tscn_path = os.path.join(scenes_dir, f"{scene_name}.tscn")
-                try:
-                    with open(tscn_path, "w", encoding="utf-8") as f:
-                        f.write(tscn_text)
-
-                    main_tscn_path = os.path.join(scenes_dir, "Main.tscn")
-                    with open(main_tscn_path, "w", encoding="utf-8") as f:
-                        f.write(tscn_text)
-
-                    self._ensure_script_stubs(scene_desc, project_path)
-
-                    self.log_action("scene_tscn_written_to_disk", {
-                        "path": tscn_path, "size": len(tscn_text),
-                        "object_count": len(scene_desc.get("game_objects", [])),
-                    })
-                    return {
-                        "scene_status": "built",
-                        "scene_description": scene_desc,
-                        "scene_path": tscn_path,
-                        "object_count": len(scene_desc.get("game_objects", [])),
-                        "compile_status": "skipped",
-                        "compile_errors": [],
-                        "message": "Godot HTTP 不可用，.tscn 已直接写入磁盘",
-                    }
-                except Exception as e:
-                    self.log_error("scene_tscn_write_failed", {"error": str(e)})
-                    return {
-                        "scene_status": "error",
-                        "scene_error": f"写入 .tscn 文件失败: {e}",
-                        "scene_description": scene_desc,
-                    }
-
-            return {
-                "scene_status": "skipped",
-                "scene_skip_reason": "godot_http_unavailable",
-                "scene_description": scene_desc,
-                "message": "Godot Editor HTTP 服务未运行，场景描述已生成但未构建",
-            }
-
-        # Step 4: Import generated code files to Godot Editor
-        code_files = state.get("code_generated", {})
-        gd_files = {k: v for k, v in code_files.items() if k.endswith(".gd")}
-        if gd_files:
-            self.log_action("importing_code_to_godot", {"file_count": len(gd_files)})
-            import_result = await self.godot_client.import_files(gd_files)
-            if import_result.get("status") != "success":
-                self.log_error("import_failed", {"error": import_result.get("error", "未知")})
-
-        # Step 5: 由 Python 侧构建合法 .tscn 文本（绕开插件端类型错配），再推给 Godot
+        # Step 3: Python 侧构建合法 .tscn 并落盘（唯一构建路径）
         tscn_text = None
         try:
             from src.engine.godot.scene_builder import GodotSceneBuilder
@@ -152,42 +82,94 @@ class SceneGeneratorAgent(BaseAgent):
         except Exception as e:
             self.log_error("scene_tscn_build_failed", {"error": str(e)})
 
-        self.log_action("sending_scene_to_godot", {
-            "object_count": len(scene_desc.get("game_objects", [])),
-            "has_tscn": tscn_text is not None,
-        })
-
-        result = await self.godot_client.send_scene(scene_desc, tscn_text=tscn_text)
-
-        if result.get("status") != "success":
+        if not tscn_text:
             return {
                 "scene_status": "error",
-                "scene_error": result.get("error", "未知错误"),
+                "scene_error": "场景 .tscn 构建失败",
                 "scene_description": scene_desc,
+                "scene_ir": scene_ir,
             }
 
-        # Step 6: Trigger compilation
-        self.log_action("compiling_godot_scripts")
-        compile_result = await self.godot_client.compile_scripts()
-        compile_errors = compile_result.get("errors", [])
+        # 项目目录：sandbox 任务工作区 > paths 契约（projects/<project_id>/）。
+        # 禁止回落到 GODOT_PROJECT_PATH / os.getcwd()——那正是"生成物写穿仓库、
+        # 覆盖 scripts/、scenes/ 已跟踪源码"的根因（作者实测发生过，已回滚）。
+        # state["sandbox"] 可能为 None（键存在、值为 None），不能依赖 {} 默认值。
+        sandbox_task = (state.get("sandbox") or {}).get("task")
+        if sandbox_task:
+            project_path = sandbox_task.get("task_dir", "")
+        else:
+            project_id = paths.resolve_project_id(state)
+            if not project_id:
+                self.log_error("scene_project_id_unresolved", {})
+                return {
+                    "scene_status": "error",
+                    "scene_error": "无法确定项目目录：state 中无 preview_project_id / project_name",
+                    "scene_description": scene_desc,
+                    "scene_ir": scene_ir,
+                }
+            project_path = str(paths.ensure_project_dir(project_id))
 
-        return {
-            "scene_status": "built",
-            "scene_description": scene_desc,
-            "scene_path": result.get("scene_path", ""),
-            "object_count": result.get("object_count", 0),
-            "compile_status": compile_result.get("status", "unknown"),
-            "compile_errors": compile_errors,
-        }
+        scenes_dir = os.path.join(project_path, "scenes")
+        os.makedirs(scenes_dir, exist_ok=True)
+        scene_name = scene_desc.get("scene_name", "GameScene")
+        tscn_path = os.path.join(scenes_dir, f"{scene_name}.tscn")
+        try:
+            with open(tscn_path, "w", encoding="utf-8") as f:
+                f.write(tscn_text)
+
+            # 下游 project.godot、预览、基线、导出只认 scenes/main.tscn。
+            # 用小写文件名，避免在区分大小写的系统上和 Main.tscn 变成两个文件。
+            main_tscn_path = os.path.join(scenes_dir, "main.tscn")
+            if os.path.abspath(main_tscn_path) != os.path.abspath(tscn_path):
+                with open(main_tscn_path, "w", encoding="utf-8") as f:
+                    f.write(tscn_text)
+
+            project_godot = os.path.join(project_path, "project.godot")
+            if not os.path.isfile(project_godot):
+                from src.engine.godot.scene_to_godot import _minimal_project_godot
+
+                with open(project_godot, "w", encoding="utf-8") as f:
+                    f.write(_minimal_project_godot(scene_name))
+
+            if not sandbox_task:
+                self._ensure_script_stubs(scene_desc, project_path)
+
+            self.log_action("scene_tscn_written_to_disk", {
+                "path": main_tscn_path, "size": len(tscn_text),
+                "object_count": len(scene_desc.get("game_objects", [])),
+            })
+            return {
+                "scene_status": "built",
+                "scene_description": scene_desc,
+                "scene_ir": scene_ir,
+                "scene_path": "res://scenes/main.tscn",
+                "object_count": len(scene_desc.get("game_objects", [])),
+                "compile_status": "skipped",
+                "compile_errors": [],
+                "message": "场景 .tscn 已写入磁盘",
+            }
+        except Exception as e:
+            self.log_error("scene_tscn_write_failed", {"error": str(e)})
+            return {
+                "scene_status": "error",
+                "scene_error": f"写入 .tscn 文件失败: {e}",
+                "scene_description": scene_desc,
+                "scene_ir": scene_ir,
+            }
 
     async def _generate_scene_description(
         self, requirements: str, task_plan: List[Dict], engine: str,
         gdm: Optional[Dict] = None, file_metadata: Optional[Dict] = None
-    ) -> Optional[Dict]:
-        """三级降级生成场景描述：
+    ) -> tuple:
+        """四级降级生成场景描述，返回 (scene_desc, scene_ir)：
+
         Level 1: 模板匹配 → 确定性 IR → scene_description
         Level 2: LLM 生成 Scene IR → Pydantic 校验 → scene_description
-        Level 3: 硬编码 fallback 场景
+        Level 3: 品类感知 fallback IR（需求关键词 → 品类规格蓝图）
+        Level 4: 硬编码兜底场景（无 IR，最终手段）
+
+        scene_ir 供工作流落盘到 projects/<pid>/.scene_ir.json，
+        预览端点据此构建与需求一致的场景（P0-1：不再硬编码抢跑）。
         """
         gdm = gdm or {}
         file_metadata = file_metadata or {}
@@ -196,32 +178,57 @@ class SceneGeneratorAgent(BaseAgent):
         try:
             from src.agents.scene_templates import match_template, fill_template
             from src.agents.scene_ir_to_desc import ir_to_scene_description
+            from src.engine.godot.scene_asset_wiring import apply_art_director_to_ir
 
             tpl_name = match_template(gdm)
             if tpl_name:
                 ir = fill_template(tpl_name, gdm)
+                # M4-06：美术指导书 → IR 视觉字段（color/sprite）
+                ir = apply_art_director_to_ir(ir, requirements)
                 scene_desc = ir_to_scene_description(ir, file_metadata)
                 self.log_action("scene_generated_via_template", {"template": tpl_name})
-                return scene_desc
+                return scene_desc, ir
         except Exception as e:
             self.log_error("template_scene_failed", {"error": str(e)})
 
         # ── Level 2: LLM 生成 Scene IR ──────────────────────
         try:
-            scene_desc = await self._generate_via_llm_ir(requirements, task_plan, gdm, file_metadata)
+            scene_desc, ir = await self._generate_via_llm_ir(requirements, task_plan, gdm, file_metadata)
             if scene_desc:
-                return scene_desc
+                return scene_desc, ir
         except Exception as e:
             self.log_error("llm_ir_scene_failed", {"error": str(e)})
 
-        # ── Level 3: 硬编码 fallback ─────────────────────────
-        return self._fallback_scene(requirements, task_plan)
+        # ── Level 3: 品类感知 fallback IR ────────────────────
+        # LLM 不可用/输出不可解析时，按需求关键词匹配品类规格生成兜底 IR。
+        # 必须产出 IR：预览端点依赖 .scene_ir.json 构建场景（P0-1），
+        # 且品类感知 IR（如 太空射击→Space Invaders 蓝图）远比硬编码平台场景贴切。
+        try:
+            from src.agents.genre_specs import match_genre
+            from src.agents.scene_ir_to_desc import ir_to_scene_description
+            from src.engine.godot.scene_asset_wiring import apply_art_director_to_ir
+            from src.engine.godot.scene_to_godot import default_scene_ir
+
+            spec = match_genre(requirements)
+            ir = default_scene_ir(genre=spec.id if spec else "platformer")
+            ir = apply_art_director_to_ir(ir, requirements)
+            scene_desc = ir_to_scene_description(ir, file_metadata)
+            self.log_action("scene_generated_via_fallback_ir", {"genre": ir.genre})
+            return scene_desc, ir
+        except Exception as e:
+            self.log_error("fallback_ir_failed", {"error": str(e)})
+
+        # ── Level 4: 硬编码兜底（无 IR，最终手段）────────────
+        return self._fallback_scene(requirements, task_plan), None
 
     async def _generate_via_llm_ir(
         self, requirements: str, task_plan: List[Dict],
         gdm: Dict, file_metadata: Dict,
-    ) -> Optional[Dict]:
-        """LLM 生成 Scene IR（抽象中间表示），然后确定性转换为 scene_description。"""
+    ) -> tuple:
+        """LLM 生成 Scene IR（抽象中间表示），然后确定性转换为 scene_description。
+
+        返回 (scene_desc, scene_ir)；失败时返回 (None, None)。
+        """
         from src.utils.llm_client import get_llm_client
         from src.agents.scene_ir import repair_scene_ir
         from src.agents.scene_ir_to_desc import ir_to_scene_description
@@ -276,6 +283,17 @@ class SceneGeneratorAgent(BaseAgent):
 }}
 ```
 
+## 实体可选视觉字段（M4-03，拿不准就省略）
+entities 里每个对象**可以**再带以下 4 个可选字段，用于表达视觉意图：
+- `color`: 颜色名（中文或英文，如 "暗红" / "dark_red" / "#8B0000"）
+- `size`: 尺寸档位 "small" | "medium" | "large" | "huge"
+- `sprite`: 贴图内容关键词（英文短词，如 "ghost" / "oak_tree" / "gold_coin"）
+- `animation`: 动画意图 "none" | "bob" | "run" | "spin" | "float" | "pulse" | "flicker"
+
+这些是**意图**不是精确值：只描述"这个实体大概长什么样"，不要输出坐标、RGBA 数组、
+像素尺寸等精确数值。视觉细节由后端规则层决定。同 role 的实体可以用不同 color/size
+做出区分（例如一大一小两只敌人）。
+
 ## script 字段说明
 - script 字段应为控制器类名（如 "PlayerController", "EnemyController", "ScoreManager"），不是实体名
 - 静态物体（ground, platform, decoration, boundary）不需要 script，请省略该字段
@@ -295,19 +313,27 @@ class SceneGeneratorAgent(BaseAgent):
 
             raw_ir = self._extract_json(response)
             if not raw_ir:
-                return None
+                return None, None
 
             # Pydantic 校验 + 自动修复
             ir = repair_scene_ir(raw_ir, gdm)
 
+            # M4-06：LLM IR 也吃美术指导书视觉字段
+            try:
+                from src.engine.godot.scene_asset_wiring import apply_art_director_to_ir
+
+                ir = apply_art_director_to_ir(ir, requirements)
+            except Exception:
+                pass
+
             # 确定性转换
             scene_desc = ir_to_scene_description(ir, file_metadata)
             self.log_action("scene_generated_via_llm_ir", {"genre": ir.genre, "entities": len(ir.entities)})
-            return scene_desc
+            return scene_desc, ir
 
         except Exception as e:
             self.log_error("llm_ir_parse_failed", {"error": str(e)})
-            return None
+            return None, None
 
     def _extract_json(self, text: str) -> Optional[Dict]:
         """从LLM响应中提取JSON（委托给统一提取器）"""
@@ -316,9 +342,6 @@ class SceneGeneratorAgent(BaseAgent):
 
     def _ensure_script_stubs(self, scene_desc: Dict[str, Any], project_path: str):
         """为场景中引用但磁盘上不存在的脚本创建功能性存根。"""
-        import os
-        import re
-
         scripts_dir = os.path.join(project_path, "scripts")
         os.makedirs(scripts_dir, exist_ok=True)
 

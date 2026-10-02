@@ -163,6 +163,13 @@ class GodotProjectGenerator:
                     action_config = {}
                 deadzone = action_config.get("deadzone", 0.5)
                 event_lines: List[str] = []
+
+                def _append_key_event(lines_buf: List[str], keycode: int) -> None:
+                    # Godot 约定：多事件数组续行以 ", " 开头（漏逗号 →
+                    # project.godot 解析失败 "Expected ','"）
+                    prefix = ", " if lines_buf else ""
+                    lines_buf.append(prefix + f'Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":-1,"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,"keycode":0,"physical_keycode":{keycode},"key_label":0,"unicode":0,"echo":false,"script":null)')
+
                 events = action_config.get("events", [])
                 if isinstance(events, list):
                     for event in events:
@@ -170,13 +177,13 @@ class GodotProjectGenerator:
                             keycode = _godot_keycode(event.get("key"))
                             if keycode is None:
                                 continue  # 无法识别的 key 不写入，避免 project.godot 解析失败
-                            event_lines.append(f'    Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":-1,"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,"keycode":0,"physical_keycode":{keycode},"key_label":0,"unicode":0,"echo":false,"script":null)')
+                            _append_key_event(event_lines, keycode)
                 # 列表形态也可能直接把 key 放在 action 顶层
                 # （注意：events 缺省是空 list，原来写在 elif 里的顶层 key 分支永远走不到）
                 if not event_lines and action_config.get("key") is not None:
                     keycode = _godot_keycode(action_config.get("key"))
                     if keycode is not None:
-                        event_lines.append(f'    Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":-1,"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,"keycode":0,"physical_keycode":{keycode},"key_label":0,"unicode":0,"echo":false,"script":null)')
+                        _append_key_event(event_lines, keycode)
                 lines.append(f'{action_name}={{')
                 lines.append(f'  "deadzone": {deadzone},')
                 lines.append(f'  "events": [')
@@ -299,11 +306,13 @@ class GodotProjectGenerator:
             "",
             "```",
             f"{project_name}/",
-            "├── project.godot          # 项目配置",
-            "├── scenes/                # 场景文件",
-            "├── scripts/               # GDScript 脚本",
-            "├── assets/                # 资源文件",
-            "└── tests/                 # 测试文件",
+            "├── project.godot          # 项目配置（主场景 / 输入映射）",
+            "├── icon.png               # 项目图标",
+            "├── export_presets.cfg     # 导出预设（Web + Windows Desktop）",
+            "├── scenes/main.tscn       # 主场景",
+            "├── scripts/               # GDScript 脚本（按角色分目录）",
+            "├── assets/sfx/            # 音效 wav",
+            "└── .gameforge/builds/     # 导出产物",
             "```",
             "",
             "## 运行方式",

@@ -1,0 +1,165 @@
+[gd_scene load_steps=1 format=3]
+
+[node name="GameScene" type="Node2D"]
+
+[node name="Background" type="ColorRect" parent="."]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -320.0
+offset_top = -180.0
+offset_right = 320.0
+offset_bottom = 180.0
+color = Color(0.96, 0.9, 0.8, 1.0)
+z_index = -100
+mouse_filter = 2
+
+[node name="Camera" type="Camera2D" parent="."]
+zoom = Vector2(0.3, 0.3)
+position = Vector2(0.0, 0.0)
+
+[node name="Light" type="DirectionalLight2D" parent="."]
+energy = 1.0
+
+[node name="Player" type="CharacterBody2D" parent="."]
+position = Vector2(-6.0, 0.0)
+[node name="Mesh" type="ColorRect" parent="Player"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.2, 0.5, 1.0, 1.0)
+mouse_filter = 2
+
+[node name="Ground" type="StaticBody2D" parent="."]
+position = Vector2(-3.0, -3.0)
+[node name="Mesh" type="ColorRect" parent="Ground"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -10.0
+offset_top = -0.25
+offset_right = 10.0
+offset_bottom = 0.25
+color = Color(0.4, 0.26, 0.13, 1.0)
+mouse_filter = 2
+
+[node name="PuzzlePiece1" type="Area2D" parent="."]
+position = Vector2(0.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="PuzzlePiece1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.25
+offset_top = -0.25
+offset_right = 0.25
+offset_bottom = 0.25
+color = Color(1.0, 0.84, 0.0, 1.0)
+mouse_filter = 2
+
+[node name="PuzzlePiece2" type="Area2D" parent="."]
+position = Vector2(3.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="PuzzlePiece2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.25
+offset_top = -0.25
+offset_right = 0.25
+offset_bottom = 0.25
+color = Color(1.0, 0.84, 0.0, 1.0)
+mouse_filter = 2
+
+[node name="PuzzlePiece3" type="Area2D" parent="."]
+position = Vector2(-6.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="PuzzlePiece3"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.25
+offset_top = -0.25
+offset_right = 0.25
+offset_bottom = 0.25
+color = Color(1.0, 0.84, 0.0, 1.0)
+mouse_filter = 2
+
+[node name="PuzzlePiece4" type="Area2D" parent="."]
+position = Vector2(-3.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="PuzzlePiece4"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.25
+offset_top = -0.25
+offset_right = 0.25
+offset_bottom = 0.25
+color = Color(1.0, 0.84, 0.0, 1.0)
+mouse_filter = 2
+
+[node name="PuzzlePiece5" type="Area2D" parent="."]
+position = Vector2(0.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="PuzzlePiece5"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.25
+offset_top = -0.25
+offset_right = 0.25
+offset_bottom = 0.25
+color = Color(1.0, 0.84, 0.0, 1.0)
+mouse_filter = 2
+
+[node name="Obstacle1" type="StaticBody2D" parent="."]
+position = Vector2(3.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="Obstacle1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Obstacle2" type="StaticBody2D" parent="."]
+position = Vector2(-6.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="Obstacle2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="Obstacle3" type="StaticBody2D" parent="."]
+position = Vector2(-3.0, 1.0)
+[node name="Mesh" type="ColorRect" parent="Obstacle3"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -0.5
+offset_top = -0.5
+offset_right = 0.5
+offset_bottom = 0.5
+color = Color(0.8, 0.2, 0.2, 1.0)
+mouse_filter = 2
+
+[node name="GameManager" type="Node" parent="."]

@@ -1,13 +1,25 @@
 """GameForge - 代码生成Agent模块
 
 负责根据任务描述生成游戏代码。
+
+M2-03（期二·项3）：review / refactor / test / final_check / fix 五个角色
+已接生为独立 Agent（code_reviewer / refactor / test_generator /
+main_reviewer / debugger），本类只保留"生成"主职责；run_pipeline 的
+各 Phase 通过 self.*_agent 委托给对应专家，反馈统一走
+DebuggerAgent.submit_feedback（M2-04）。
 """
 
 import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional
 from src.agents.base import BaseAgent
-from src.core.state.game_state import GameDevState, AgentType, TaskType
+from src.agents.code_reviewer import CodeReviewerAgent
+from src.agents.debugger import DebuggerAgent
+from src.agents.main_reviewer import MainReviewerAgent
+from src.agents.refactor import RefactorAgent
+from src.agents.response_parser import extract_metadata, infer_file_path, parse_code_response
+from src.agents.test_generator import TestGeneratorAgent
+from src.core.state.game_state import TaskStatus, GameDevState, AgentType, TaskType
 from src.utils.llm_client import get_llm_client
 
 
@@ -112,6 +124,12 @@ class CodeGeneratorAgent(BaseAgent):
         super().__init__(AgentType.CODE_GENERATOR, config)
         self.llm = get_llm_client(config, provider=self.provider, model=self.model)
         self.supported_engines = self.agent_config.get("supported_engines", ["godot"])
+        # M2-03：五个审核/修复角色独立成 Agent（可注入替身便于测试）
+        self.reviewer = CodeReviewerAgent(config)
+        self.refactor_agent = RefactorAgent(config)
+        self.test_generator = TestGeneratorAgent(config)
+        self.main_reviewer = MainReviewerAgent(config)
+        self.debugger = DebuggerAgent(config)
 
     async def execute(self, state: GameDevState, **kwargs) -> Dict[str, Any]:
         self.log_action("code_generator_execute")
@@ -150,8 +168,26 @@ class CodeGeneratorAgent(BaseAgent):
 
         task_type = task.get("type", TaskType.CODE.value)
         if task_type != TaskType.CODE.value:
-            self.log_error("unsupported_task_type", {"type": task_type})
-            return []
+            # 非代码类任务（documentation/config 等）不产出代码：返回占位产物让
+            # 上层把任务标记完成——直接 return [] 会让任务永远 pending，
+            # 编排器无限重派直到递归上限（真实 E2E 踩过的坑）
+            #
+            # M2-02/M4-02 收窄：ui/audio 两类已由 workflow._code_generator_node
+            # 在进本方法前分派给 ui_generator/audio_generator（真实产物），
+            # 这里不再为它们伪造 docs 占位——若仍走到本分支，说明接线被绕过，
+            # 宁可无产物走 run_pipeline 的"无产物完成"警告路径，也不假装完成。
+            if task_type in (TaskType.UI.value, TaskType.AUDIO.value):
+                self.log_action(
+                    "task_specialist_not_dispatched",
+                    {"type": task_type, "task_id": task.get("id")},
+                )
+                return []
+            self.log_action("task_skipped_non_code", {"type": task_type, "task_id": task.get("id")})
+            return [{
+                "file_path": f"docs/{task.get('id', 'task')}.md",
+                "content": task.get("description", "") or f"{task_type} 任务：无需生成代码",
+                "metadata": {"task_id": task.get("id"), "skipped_non_code": task_type},
+            }]
 
         # 尝试从整机模板匹配（确定性快速路径）
         template_artifacts = self._try_template_code(state, task, engine)
@@ -244,6 +280,34 @@ class CodeGeneratorAgent(BaseAgent):
             for fpath, content in matched.items()
         ]
 
+    def _gameplay_contract_block(self, state: GameDevState) -> str:
+        """品类玩法规格 + API 合约：让 LLM 首版就生成可玩且能过 gd-guard 门禁的代码。
+
+        数据来源：state.genre_match（planner 品类匹配产物）→ genre_specs 规格库；
+        场景实体名册来自 scene_description，保证代码引用的节点名真实存在。
+        """
+        genre_match = state.get("genre_match") or {}
+        from src.agents.genre_specs import get_spec
+
+        spec = get_spec(genre_match.get("genre"))
+        lines = [f"[品类玩法规格] {spec.name_zh}（基款: {spec.representative}）"]
+        lines += [f"- 核心机制: {m}" for m in spec.mechanics]
+        lines.append(f"- 胜利条件: {spec.win_condition}")
+        lines.append(f"- 失败条件: {spec.lose_condition}")
+        if spec.hud_extras:
+            lines.append(f"- HUD 需显示: {('、'.join(spec.hud_extras))}")
+        sd = state.get("scene_description") or {}
+        objs = sd.get("game_objects") or []
+        if objs:
+            names = [f"{o.get('name', '?')}({o.get('role', '?')})" for o in objs[:12]]
+            lines.append("[场景实体（可直接引用这些节点名）] " + ", ".join(names))
+        from src.engine.godot.gd_guard import DANGEROUS_APIS
+
+        lines.append("[API 安全合约] 生成的游戏代码禁止使用以下 API（安全门禁一票否决，违者必须重生成）:")
+        lines += [f"- {api}" for api in DANGEROUS_APIS]
+        lines.append("- 允许: 节点/场景树操作、物理与碰撞、Input、数学、动画、UI(Label/Button)、signal/@export/@onready、Timer")
+        return chr(10).join(lines)
+
     async def _generate_game_code(
         self, task: Dict[str, Any], engine: str, project_name: str, state: GameDevState
     ) -> List[Dict[str, Any]]:
@@ -309,6 +373,7 @@ class CodeGeneratorAgent(BaseAgent):
             memory_section = f"\n\n## 历史经验（来自记忆系统）\n{memory_context}"
 
         if engine == "godot":
+            gameplay_contract = self._gameplay_contract_block(state)
             user_prompt = f"""请根据以下任务生成完整的、高质量的 Godot 4.x GDScript 代码实现。
 
 项目名称: {project_name}
@@ -323,6 +388,7 @@ class CodeGeneratorAgent(BaseAgent):
 {gdm_context}
 {existing_context}
 {memory_section}
+{gameplay_contract}
 
 要求：
 1. 生成完整、可直接在 Godot 4.x 中运行的 GDScript 代码，不要省略任何部分。
@@ -418,135 +484,21 @@ func _physics_process(delta: float) -> void:
             self.log_error("code_generator_llm_error", {"error": str(e)})
             return self._fallback_generate(task, engine)
 
+    # ─── LLM 响应解析（M2-03：实现已抽到 response_parser，此处留薄委托） ───
+
     def _parse_code_response(
         self, response: str, task: Dict[str, Any], engine: str
     ) -> List[Dict[str, Any]]:
-        """解析LLM返回的代码响应
-
-        Args:
-            response: LLM原始响应
-            task: 任务信息
-            engine: 游戏引擎
-
-        Returns:
-            代码产物列表
-        """
-        artifacts = []
-
-        # 匹配所有代码块（仅 Godot GDScript）
-        code_blocks = re.findall(
-            r'```(?:gdscript|gd)?\s*\n(.*?)\n```',
-            response,
-            re.DOTALL,
-        )
-
-        for block in code_blocks:
-            block = block.strip()
-            if not block:
-                continue
-
-            # 尝试从注释中提取文件路径（GDScript 用 #，兼容 //）
-            file_path_match = re.search(r'(?://|#)\s*文件:\s*(\S+)', block)
-            if file_path_match:
-                file_path = file_path_match.group(1)
-                block = re.sub(r'(?://|#)\s*文件:\s*\S+\s*\n', '', block, count=1).strip()
-            else:
-                file_path = self._infer_file_path(task, engine, len(artifacts))
-
-            # Godot：强制 .gd 扩展名（若误带其它扩展名则归一化）
-            if engine == "godot" and not file_path.endswith(".gd"):
-                file_path = re.sub(r'\.(cs|cpp|cc|cxx|h|csx)$', '.gd', file_path) or (file_path + ".gd")
-
-            # 提取元数据注释
-            metadata = self._extract_metadata(block, task)
-            # 移除元数据注释
-            block = re.sub(r'(?://|#)\s*(任务|依赖|挂载|组件):\s*[^\n]*\n?', '', block).strip()
-
-            artifacts.append({
-                "file_path": file_path,
-                "content": block,
-                "language": "gdscript",
-                "engine": engine,
-                "metadata": metadata,
-            })
-
-        # 如果没有匹配到代码块，尝试把整个响应当作代码
-        if not artifacts and response.strip() and not response.strip().startswith('{'):
-            if 'class_name ' in response or 'extends ' in response or 'func ' in response or 'namespace ' in response:
-                file_path = self._infer_file_path(task, engine, 0)
-                artifacts.append({
-                    "file_path": file_path,
-                    "content": response.strip(),
-                    "language": "gdscript",
-                    "engine": engine,
-                    "metadata": self._extract_metadata(response, task),
-                })
-
-        return artifacts
+        """解析LLM返回的代码响应（委托 response_parser.parse_code_response）。"""
+        return parse_code_response(response, task, engine)
 
     def _extract_metadata(self, code_block: str, task: Dict[str, Any]) -> Dict[str, Any]:
-        """从代码注释中提取元数据"""
-        metadata = {
-            "source_task": task.get("id", ""),
-            "dependencies": [],
-            "target_game_object": "",
-            "required_components": [],
-        }
+        """从代码注释中提取元数据（委托 response_parser.extract_metadata）。"""
+        return extract_metadata(code_block, task)
 
-        # 提取 // 任务: xxx 或 # 任务: xxx
-        task_match = re.search(r'(?://|#)\s*任务:\s*(\S+)', code_block)
-        if task_match:
-            metadata["source_task"] = task_match.group(1)
-
-        # 提取 // 依赖: [A, B, C]
-        deps_match = re.search(r'(?://|#)\s*依赖:\s*\[([^\]]*)\]', code_block)
-        if deps_match and deps_match.group(1).strip():
-            metadata["dependencies"] = [d.strip() for d in deps_match.group(1).split(",")]
-
-        # 提取 // 挂载: Player
-        mount_match = re.search(r'(?://|#)\s*挂载:\s*(\S+)', code_block)
-        if mount_match:
-            metadata["target_game_object"] = mount_match.group(1)
-
-        # 提取 // 组件: Rigidbody2D, BoxCollider2D
-        comp_match = re.search(r'(?://|#)\s*组件:\s*(.+)', code_block)
-        if comp_match:
-            metadata["required_components"] = [c.strip() for c in comp_match.group(1).split(",")]
-
-        return metadata
-
-    def _infer_file_path(self, task: Dict[str, Any], engine: str, index: int) -> str:
-        """根据任务信息推断文件路径"""
-        task_name = task.get("name", "")
-        # 优先使用 output_files
-        output_files = task.get("output_files", [])
-        if output_files:
-            return output_files[0]
-
-        if engine == "godot":
-            if "Player" in task_name or "玩家" in task_name:
-                return "res://scripts/player/player_controller.gd"
-            elif "GameManager" in task_name or "游戏管理" in task_name:
-                return "res://scripts/game_manager.gd"
-            elif "碰撞" in task_name or "Collision" in task_name:
-                return "res://scripts/core/collision_handler.gd"
-            elif "计分" in task_name or "Score" in task_name:
-                return "res://scripts/core/score_manager.gd"
-            elif "Camera" in task_name or "摄像机" in task_name or "相机" in task_name:
-                return "res://scripts/camera/camera_follow.gd"
-            elif "Enemy" in task_name or "敌人" in task_name:
-                return "res://scripts/enemy/enemy_controller.gd"
-            elif "Coin" in task_name or "金币" in task_name or "Pickup" in task_name or "拾取" in task_name or "Collectible" in task_name or "收集" in task_name:
-                return "res://scripts/collectibles/coin_controller.gd"
-            elif "UI" in task_name or "HUD" in task_name or "界面" in task_name:
-                return "res://scripts/ui/ui_manager.gd"
-            elif "测试" in task_name or "Test" in task_name:
-                return f"res://scripts/tests/test_{index}.gd"
-            else:
-                safe_name = re.sub(r'[^A-Za-z0-9_]', '', task_name.replace(' ', ''))
-                if safe_name:
-                    return f"res://scripts/{safe_name}/{safe_name}.gd"
-                return f"res://scripts/generated/generated_{index}.gd"
+    def _infer_file_path(self, task: Dict[str, Any], engine: str, index: int) -> Optional[str]:
+        """根据任务信息推断文件路径（委托 response_parser.infer_file_path）。"""
+        return infer_file_path(task, engine, index)
 
     def _fallback_generate(self, task: Dict[str, Any], engine: str) -> List[Dict[str, Any]]:
         """LLM调用失败时的回退生成"""
@@ -801,3 +753,154 @@ func _process(delta: float) -> void:
             "language": "gdscript",
             "engine": "godot",
         }]
+
+    # ========== Pipeline：将 review/refactor/test/debug/final_check 归并为内部 Phase ==========
+
+    async def run_pipeline(self, state: GameDevState) -> Dict[str, Any]:
+        """执行完整代码生成 Pipeline。
+
+        Phase:
+        1. generate — 生成代码
+        2. review — 静态/LLM 审查
+        3. refactor — 轻量重构（仅 review 发现问题时）
+        4. test — 生成 GUT 测试桩
+        5. fix — 自动修复（仅出现错误时）
+        6. final_check — 最终门禁
+        """
+        task = self._get_current_task(state)
+        if not task:
+            return {"current_phase": "no_task"}
+
+        # Phase 1: generate
+        code_artifacts = await self.generate(state, task)
+        if not code_artifacts:
+            # 空产物也必须标记完成，否则任务永远 pending → 编排器无限重派
+            self.log_action("task_no_artifacts_completed", {"task_id": task.get("id")})
+            task_plan = self._mark_task_completed(state, task)
+            return {
+                "task_plan": task_plan,
+                "current_phase": "code_generated",
+                "warnings": [f"任务 {task.get('id', '?')} 无代码产物，已标记完成跳过"],
+            }
+        # 非代码占位产物：提前返回（带着完成状态），不走 review/fix 流水线
+        # ——占位产物缺常规字段，进流水线会抛异常，节点 except 返回的 dict
+        #   不含 task_plan，完成状态落不了地 → 无限重派（E2E 实测踩坑）
+        if code_artifacts and (code_artifacts[0].get("metadata") or {}).get("skipped_non_code"):
+            task_plan = self._mark_task_completed(state, task)
+            return {
+                "task_plan": task_plan,
+                "current_phase": "code_generated",
+                "warnings": [f"任务 {task.get('id', '?')} 为非代码类型，已标记完成"],
+            }
+
+        # 标记任务完成并更新任务计划
+        task_plan = self._mark_task_completed(state, task)
+        new_code = {art["file_path"]: art["content"] for art in code_artifacts}
+
+        # 统一验证
+        warnings = []
+        try:
+            from src.utils.unified_validator import validate_all
+            validation = validate_all(new_code)
+            if validation.has_errors:
+                warnings.append(
+                    f"代码验证发现 {len(validation.errors)} 个错误: "
+                    + "; ".join(e.get("message", "") for e in validation.errors[:3])
+                )
+        except Exception:
+            pass
+
+        # Phase 2: review（CodeReviewerAgent）
+        review_result = await self.reviewer.review(state, code_artifacts)
+        state["review_result"] = review_result
+
+        # Phase 3: refactor（RefactorAgent，仅 review 发现 blocking/high/medium 问题时）
+        if review_result.get("needs_refactor"):
+            refactored_artifacts = await self.refactor_agent.refactor(
+                state, code_artifacts, review_result
+            )
+            if refactored_artifacts:
+                code_artifacts = refactored_artifacts
+                new_code = {art["file_path"]: art["content"] for art in code_artifacts}
+                state["code_generated"] = {**state.get("code_generated", {}), **new_code}
+
+        # Phase 4: test（TestGeneratorAgent，按配置开关）
+        if self.test_generator.agent_config.get("test", {}).get("enabled", True):
+            test_artifacts = await self.test_generator.generate_tests(state, code_artifacts)
+            if test_artifacts:
+                code_artifacts = code_artifacts + test_artifacts
+                new_code = {art["file_path"]: art["content"] for art in code_artifacts}
+
+        # Phase 5: fix（DebuggerAgent 统一反馈接口，仅 review 失败或验证错误时）
+        # Debugger 读的是 state["code_generated"]。本任务的新文件还在 new_code 里，
+        # 先并进去，否则修的是上一轮的旧代码。
+        state["code_generated"] = {**state.get("code_generated", {}), **new_code}
+        error_log = []
+        if not review_result.get("passed", True):
+            error_log.extend(review_result.get("blocking_issues", []))
+        error_log.extend(warnings)
+
+        fix_delta: List[Dict[str, Any]] = []
+        fix_attempts = state.get("fix_attempts", 0)
+        if error_log:
+            prior_history = list(state.get("fix_history") or [])
+            fix_result = await self.debugger.submit_feedback(
+                state, error_log, source="pipeline"
+            )
+            fixed_code = fix_result.get("code_generated") or {}
+            for path, content in fixed_code.items():
+                if path.endswith(".gd"):
+                    new_code[path] = content
+            for art in code_artifacts:
+                path = art.get("file_path")
+                if path in new_code:
+                    art["content"] = new_code[path]
+            # submit_feedback 返回的是「旧历史 + 本条」。fix_history 在图上是
+            # 追加 reducer，这里只能交回新增的那几条，否则历史会被拼两遍。
+            returned_history = list(fix_result.get("fix_history") or [])
+            if len(returned_history) >= len(prior_history):
+                fix_delta = returned_history[len(prior_history):]
+            else:
+                fix_delta = returned_history
+            fix_attempts = fix_result.get("fix_attempts", fix_attempts)
+            state["code_generated"] = {**state.get("code_generated", {}), **new_code}
+            state["fix_attempts"] = fix_attempts
+
+        # Phase 6: final_check（MainReviewerAgent）
+        final_check = await self.main_reviewer.final_check(state, code_artifacts)
+        state["final_review_result"] = final_check
+
+        result: Dict[str, Any] = {
+            "code_generated": new_code,
+            "code_artifacts": code_artifacts,
+            "task_plan": task_plan,
+            "current_phase": "code_generated",
+            "warnings": warnings,
+            "review_result": review_result,
+            "final_review_result": final_check,
+            "fix_attempts": fix_attempts,
+        }
+        if fix_delta:
+            result["fix_history"] = fix_delta
+        return result
+
+    def _get_current_task(self, state: GameDevState) -> Optional[Dict[str, Any]]:
+        """从 state 中提取当前任务。"""
+        current_task_id = state.get("current_task_id")
+        if not current_task_id:
+            return None
+        for task in state.get("task_plan", []):
+            if task.get("id") == current_task_id:
+                return task
+        return None
+
+    def _mark_task_completed(self, state: GameDevState, task: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """将当前任务标记为完成，返回更新后的任务计划。"""
+        task_plan = [dict(t) for t in state.get("task_plan", [])]
+        for t in task_plan:
+            if t.get("id") == task.get("id"):
+                t["status"] = TaskStatus.COMPLETED.value
+                break
+        return task_plan
+
+

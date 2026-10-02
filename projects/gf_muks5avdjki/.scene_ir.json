@@ -1,0 +1,53 @@
+{
+  "project_id": "gf_muks5avdjki",
+  "requirements": "【熔岩火山】扫雷核心循环，融入太空射击的「水平移动 + 按键射击」，加上「速通计时」变体",
+  "scene_ir": {
+    "scene_name": "GameScene",
+    "genre": "puzzle",
+    "layout": "grid",
+    "difficulty": "easy",
+    "camera": {
+      "mode": "2d_side_view",
+      "follow_target": null,
+      "background": "warm_beige"
+    },
+    "entities": [
+      {
+        "name": "Player",
+        "role": "player",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": "PlayerController"
+      },
+      {
+        "name": "Ground",
+        "role": "ground",
+        "count": 1,
+        "spawn_zone": "bottom",
+        "script": null
+      },
+      {
+        "name": "PuzzlePiece",
+        "role": "pickup",
+        "count": 5,
+        "spawn_zone": "random",
+        "script": "CoinController"
+      },
+      {
+        "name": "Obstacle",
+        "role": "obstacle",
+        "count": 3,
+        "spawn_zone": "random",
+        "script": null
+      },
+      {
+        "name": "GameManager",
+        "role": "manager",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": "GameManager"
+      }
+    ],
+    "theme": "未命名游戏"
+  }
+}

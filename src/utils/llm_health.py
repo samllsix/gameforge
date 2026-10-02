@@ -1,7 +1,8 @@
 """P2-5 LLM 启动探活。
 
 策略（按方案 P2-5）：
-- lifespan 启动时跑一次轻量 ping（空 prompt + 5 max_tokens）。
+- lifespan 启动时跑一次轻量 ping（短 prompt + max_tokens=1024，见 ping() 文档字符串
+  关于推理模型 token 预算的说明）。
 - 失败时显式记日志，不阻塞启动（已有模板/硬编码降级链兜底）。
 - 把状态写到 app.state.llm_status，让 / 与 /health 透出 llm_configured 字段，
   让前端启动时能提示用户检查 API Key。
@@ -11,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Optional
 
 import structlog
@@ -42,6 +43,7 @@ class LLMHealthStatus:
     checked_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> Dict[str, Any]:
+        """转为 dict（供 /health 与 / 端点序列化）。"""
         return asdict(self)
 
 
@@ -67,10 +69,17 @@ def check_config(config: Dict[str, Any]) -> LLMHealthStatus:
 async def ping(config: Dict[str, Any], timeout: float = 5.0) -> LLMHealthStatus:
     """异步探活 LLM。
 
-    走最小代价的 chat（max_tokens=5，1 段用户消息）。
+    走最小代价的 chat（短 prompt + max_tokens=1024，1 段用户消息）。
     401 → ping_ok=False, ping_error='unauthorized'
     超时 → ping_ok=False, ping_error='timeout'
     成功 → ping_ok=True
+
+    注意 max_tokens 不能太小：推理型模型（如 step-5-preview）会把 token
+    预算先花在思考上，实测 "ping" 的思考消耗 113~229 token 且会波动——
+    max_tokens=5 时 content 必为空，256 也在临界点（时好时坏），进而触发
+    M3-02 空回复重试（4 次尝试 + 退避，单次 chat 可耗到 ~30s），ping 整体
+    超过 wait_for 预算被误报为 timeout——2026-09-28 实测踩坑，表现为 UI
+    「AI 已配置·未连通」但 LLM 实际完全正常。1024 给足 4~9 倍余量。
     """
     from src.utils.llm_client import get_llm_client
 
@@ -86,7 +95,7 @@ async def ping(config: Dict[str, Any], timeout: float = 5.0) -> LLMHealthStatus:
         await asyncio.wait_for(
             client.chat(
                 messages=[{"role": "user", "content": "ping"}],
-                max_tokens=5,
+                max_tokens=1024,
                 temperature=0.0,
             ),
             timeout=timeout,
@@ -98,7 +107,7 @@ async def ping(config: Dict[str, Any], timeout: float = 5.0) -> LLMHealthStatus:
             model=status.model,
             latency_ms=round(status.ping_latency_ms, 1),
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         status.ping_ok = False
         status.ping_error = "timeout"
         status.ping_latency_ms = (time.monotonic() - t0) * 1000

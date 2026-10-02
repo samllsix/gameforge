@@ -1,0 +1,74 @@
+{
+  "project_id": "gf_muiipucgxmt",
+  "requirements": "【狂野西部】方块益智核心循环，融入扫雷的「雷区随机布雷」，加上「关卡编辑器」变体",
+  "scene_ir": {
+    "scene_name": "GameScene",
+    "genre": "puzzle",
+    "layout": "grid",
+    "difficulty": "medium",
+    "camera": {
+      "mode": "top_down",
+      "follow_target": "Player",
+      "background": "sunset_orange"
+    },
+    "entities": [
+      {
+        "name": "Player",
+        "role": "player",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": "PlayerController"
+      },
+      {
+        "name": "GridManager",
+        "role": "manager",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": "GridManager"
+      },
+      {
+        "name": "Tile",
+        "role": "obstacle",
+        "count": 100,
+        "spawn_zone": "random",
+        "script": "TileController"
+      },
+      {
+        "name": "MineSpawner",
+        "role": "spawner",
+        "count": 1,
+        "spawn_zone": "random",
+        "script": "MineSpawner"
+      },
+      {
+        "name": "UIManager",
+        "role": "manager",
+        "count": 1,
+        "spawn_zone": "top",
+        "script": "UIManager"
+      },
+      {
+        "name": "EditorManager",
+        "role": "manager",
+        "count": 1,
+        "spawn_zone": "top",
+        "script": "EditorManager"
+      },
+      {
+        "name": "Boundary",
+        "role": "boundary",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": null
+      },
+      {
+        "name": "Decoration",
+        "role": "decoration",
+        "count": 5,
+        "spawn_zone": "random",
+        "script": null
+      }
+    ],
+    "theme": "狂野西部"
+  }
+}

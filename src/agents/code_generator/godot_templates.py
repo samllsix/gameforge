@@ -33,7 +33,9 @@ signal died()
 var _health: int = {{player_health}}
 var _gravity: float = ProjectSettings.get_setting("physics/2d/default_gravity", 980.0)
 
-@onready var _sprite: AnimatedSprite2D = $AnimatedSprite2D
+# 注意：用 get_node_or_null 而非 $ —— 场景未放 AnimatedSprite2D 时 $ 会向
+# stderr 打 ERROR:，被 runtime_smoke 判为不可运行（发布门禁误杀）
+@onready var _sprite: AnimatedSprite2D = get_node_or_null("AnimatedSprite2D")
 
 func _physics_process(delta: float) -> void:
     var direction := Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
@@ -44,6 +46,11 @@ func _physics_process(delta: float) -> void:
     move_and_slide()
 
 func take_damage(amount: int = 1) -> void:
+    # 有 GameManager 单例时转交它统一管理（HP 环：GameManager.health_changed → HUD）
+    var gm := get_tree().root.get_node_or_null("GameManager")
+    if gm and gm.has_method("take_damage"):
+        gm.take_damage(amount)
+        return
     _health -= amount
     health_changed.emit(_health)
     if _health <= 0:
@@ -96,8 +103,10 @@ func _process(delta: float) -> void:
 
 func _on_body_entered(body: Node) -> void:
     if body.is_in_group("player"):
-        if Engine.has_singleton("GameManager") or get_tree().root.has_node("GameManager"):
-            pass
+        # 计分环：GameManager.collect_coin → add_score → score_changed → HUD
+        var gm := get_tree().root.get_node_or_null("GameManager")
+        if gm and gm.has_method("collect_coin"):
+            gm.collect_coin()
         queue_free()
 '''
 
@@ -120,8 +129,9 @@ def _ui():
     return '''## HUD 管理器
 extends CanvasLayer
 
-@onready var _score_label: Label = $ScoreLabel
-@onready var _health_label: Label = $HealthLabel
+# get_node_or_null：场景缺标签时不打 ERROR（$ 会误触冒烟失败）
+@onready var _score_label: Label = get_node_or_null("ScoreLabel")
+@onready var _health_label: Label = get_node_or_null("HealthLabel")
 
 func _ready() -> void:
     var gm := get_tree().root.get_node_or_null("GameManager")
@@ -157,6 +167,10 @@ var _health: int = {{player_health}}
 var _coins: int = 0
 var _total_coins: int = {{total_coins}}
 
+func _ready() -> void:
+    # ALWAYS：树暂停时仍响应 Esc 恢复/重开（否则暂停后输入被一起停掉）
+    process_mode = Node.PROCESS_MODE_ALWAYS
+
 func add_score(amount: int) -> void:
     _score += amount
     score_changed.emit(_score)
@@ -172,6 +186,25 @@ func take_damage(amount: int = 1) -> void:
     health_changed.emit(_health)
     if _health <= 0:
         game_over.emit()
+
+# ==================== 暂停与恢复（Esc） ====================
+func toggle_pause() -> void:
+    get_tree().paused = not get_tree().paused
+
+func _unhandled_input(event: InputEvent) -> void:
+    var key := event as InputEventKey
+    if key and key.pressed and not key.echo and key.keycode == KEY_ESCAPE:
+        toggle_pause()
+
+# ==================== 重开 ====================
+func restart() -> void:
+    get_tree().paused = false
+    _score = 0
+    _health = {{player_health}}
+    _coins = 0
+    score_changed.emit(_score)
+    health_changed.emit(_health)
+    get_tree().reload_current_scene()
 '''
 
 
@@ -245,10 +278,29 @@ extends StaticBody2D
 
 
 def _audio():
-    return '''## 音效管理器 — 全局音效/音乐播放（Autoload 单例）
+    return '''## 音效管理器 — 全局音效/BGM 播放（Autoload 单例）
 extends Node
 
 @export var fallback_audio: AudioStream
+
+var _bgm_player: AudioStreamPlayer
+var _bgm_volume_db: float = {{audio_volume}} - 8.0  # BGM 比音效低 8dB
+
+func _ready() -> void:
+    # 自动加载并播放 BGM（文件不存在则静默，不报错）
+    var bgm_stream := load("res://assets/sfx/bgm.wav")
+    if bgm_stream:
+        _bgm_player = AudioStreamPlayer.new()
+        _bgm_player.stream = bgm_stream
+        _bgm_player.volume_db = _bgm_volume_db
+        add_child(_bgm_player)
+        _bgm_player.play()
+        # 循环播放：AudioStreamPlayer 没有 loop 属性，用 finished 信号模拟
+        _bgm_player.finished.connect(_on_bgm_finished)
+
+func _on_bgm_finished() -> void:
+    if _bgm_player and _bgm_player.stream:
+        _bgm_player.play()
 
 func play_sfx(stream: AudioStream, volume_db: float = {{audio_volume}}) -> void:
     if not stream:
@@ -477,3 +529,62 @@ def build_artifact(
 
 def supported_kinds() -> List[str]:
     return list(_TEMPLATES.keys())
+
+
+def template_file_path(kind: str) -> Optional[str]:
+    """注册表 kind 的产物路径（res:// 开头）；未知 kind 返回 None。"""
+    tpl = _TEMPLATES.get(kind)
+    return tpl["file_path"] if tpl else None
+
+
+def resolve_script_path(script_name: str) -> Optional[str]:
+    """把场景里的脚本类名解析成注册表真实路径（res:// 开头）。
+
+    场景描述/SceneIR 用类名指代脚本（PlayerController/CoinController/GameManager…），
+    而模板产物路径是 scripts/<sub>/<file>.gd——两者约定不同，挂载时按类名
+    直接拼 scripts/{snake}.gd 会指向不存在的文件（2026-09-28 实测：玩家脚本
+    因此被 sanitizer 清掉，场景变成零挂载的静态布景）。
+    """
+    kind = resolve_script_kind(script_name)
+    return _TEMPLATES[kind]["file_path"] if kind else None
+
+
+def resolve_script_kind(script_name: str) -> Optional[str]:
+    """把脚本类名解析成注册表 kind（player/coin/enemy/ui/game_manager…）。
+
+    解析顺序：完整 snake → 去常见后缀（_controller/_manager/_follow/_pickup）
+    → 别名精确命中 → 注册表 key 前缀命中 → None。
+    """
+    if not script_name:
+        return None
+    import re as _re
+
+    def _snake(name: str) -> str:
+        # 连续大写先整组切开（UIManager → UI_Manager），再按驼峰切
+        s = _re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", name)
+        s = _re.sub(r"(?<!^)(?=[A-Z])", "_", s).lower()
+        return s.replace("__", "_").strip("_")
+
+    # 两种归一化都试：u_i_manager（逐字母切）与 ui_manager（整组切）
+    candidates = [_snake(script_name)]
+    merged = _re.sub(r"(?<!^)(?=[A-Z][a-z])", "_", script_name).lower().replace("__", "_").strip("_")
+    if merged not in candidates:
+        candidates.append(merged)
+
+    for snake in candidates:
+        if not snake:
+            continue
+        if snake in _TEMPLATES:
+            return snake
+        for suffix in ("_controller", "_manager", "_follow", "_pickup", "_behavior", "_behaviour"):
+            if snake.endswith(suffix):
+                base = snake[: -len(suffix)]
+                if base in _TEMPLATES:
+                    return base
+        for kind, tpl in _TEMPLATES.items():
+            if snake in [a.lower() for a in tpl["aliases"]]:
+                return kind
+        for kind in _TEMPLATES:  # 注册顺序即优先级，前缀命中取第一个
+            if snake.startswith(kind):
+                return kind
+    return None

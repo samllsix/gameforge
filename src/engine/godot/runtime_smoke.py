@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
 
+from src.core.result import OPERATION_RESULT_SCHEMA
+
 logger = structlog.get_logger()
 
 # 匹配 Godot 4 headless stderr 里的运行时错误关键字
@@ -45,7 +47,12 @@ _NOISE_PATTERNS = [
 
 @dataclass
 class RuntimeSmokeResult:
-    """冒烟测试结果"""
+    """冒烟测试结果
+
+    ``to_dict()`` 输出遵循 src/core/result 契约（信封键 + 本操作旧键平铺），
+    ``runnable``/``errors`` 等旧键保留供既有消费方（workflow 修复循环、
+    产物级评测）继续使用。
+    """
 
     runnable: bool
     exit_code: int
@@ -55,9 +62,22 @@ class RuntimeSmokeResult:
     output: str = ""
     elapsed_seconds: float = 0.0
     scene_path: str = ""
+    skip_reason: Optional[str] = None
+
+    @property
+    def skipped(self) -> bool:
+        return self.skip_reason is not None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
+            # 信封（gameforge.operation_result.v1）
+            "schema": OPERATION_RESULT_SCHEMA,
+            "operation": "runtime_smoke.run_scene",
+            "ok": bool(self.runnable),
+            "skipped": self.skipped,
+            "skip_reason": self.skip_reason,
+            "artifacts": {},
+            # 本操作旧键（评测读 runnable；workflow 把 errors 喂给修复循环）
             "runnable": self.runnable,
             "exit_code": self.exit_code,
             "errors": self.errors,
@@ -116,7 +136,7 @@ class GodotRuntimeSmoke:
         if result.runnable:
             ...  # 通过
         else:
-            ...  # 把 result.errors 喂给 DebuggerAgent
+            ...  # 把 result.errors 喂给 code_generator.fix_code()
     """
 
     DEFAULT_FRAMES = 60   # 60 帧 ≈ 1 秒 @ 60 FPS，足够暴露 _ready/_process 错误
@@ -124,10 +144,11 @@ class GodotRuntimeSmoke:
 
     def __init__(self, config: Dict[str, Any]):
         from src.engine.godot import _normalize_godot_path, _resolve_env
+        from src.engine.godot.session import GodotSession
+
         godot_cfg = (config or {}).get("godot", {}) or {}
-        self.editor_path: str = _normalize_godot_path(_resolve_env(
-            godot_cfg.get("editor_path", "") or os.getenv("GODOT_EDITOR_PATH", "")
-        ))
+        # 引擎路径收口 GodotSession（M6-06/07：config → env → 自动发现）
+        self.editor_path: str = GodotSession.executable(config)
         self.project_path: str = _normalize_godot_path(_resolve_env(
             godot_cfg.get("project_path", "") or os.getenv("GODOT_PROJECT_PATH", "")
         ))
@@ -176,6 +197,7 @@ class GodotRuntimeSmoke:
                     exit_code=0,
                     errors=[{"pattern": "SKIPPED", "snippet": why}],
                     scene_path=scene_path,
+                    skip_reason=why,
                 )
             return RuntimeSmokeResult(
                 runnable=False, exit_code=-1,
@@ -191,6 +213,8 @@ class GodotRuntimeSmoke:
             scene_path,
         ]
         import time
+        from src.engine.godot import godot_user_env
+
         t0 = time.monotonic()
         try:
             proc = subprocess.run(
@@ -200,6 +224,7 @@ class GodotRuntimeSmoke:
                 timeout=timeout,
                 encoding="utf-8", errors="replace",
                 cwd=self.project_path,
+                env=godot_user_env(),
             )
         except subprocess.TimeoutExpired as e:
             elapsed = time.monotonic() - t0

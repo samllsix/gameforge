@@ -4,34 +4,67 @@
 专注于 Godot 引擎，生成 GDScript 代码和 .tscn 场景文件。
 """
 
-import time as _time
-import os
-
 import asyncio
 import json
+import os
 import re
+import time as _time
+
 import structlog
-from pathlib import Path
 
 logger = structlog.get_logger()
-from typing import Any, Dict, List, Optional
-from langgraph.graph import StateGraph, END
+from typing import Any, Dict, List, Optional, Tuple
 
-from src.core.state.game_state import GameDevState, TaskStatus, TaskType, AgentType
+from langgraph.graph import END, StateGraph
+
+from src.agents.audio_generator import AudioGeneratorAgent
+from src.agents.code_generator import CodeGeneratorAgent
+from src.agents.debugger import DebuggerAgent
+from src.agents.game_designer import GameDesignerAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.planner import PlannerAgent
-from src.agents.code_generator import CodeGeneratorAgent
-from src.agents.code_reviewer import CodeReviewerAgent
-from src.agents.test_generator import TestGeneratorAgent
-from src.agents.debugger import DebuggerAgent
+from src.agents.requirement_analyzer import RequirementAnalyzerAgent
 from src.agents.scene_generator import SceneGeneratorAgent
-from src.agents.game_designer import GameDesignerAgent
-from src.agents.refactor import RefactorAgent
-from src.agents.main_reviewer import MainReviewerAgent
-from src.agents.reflector import ReflectorAgent
+from src.agents.ui_generator import UIGeneratorAgent
+from src.core import paths
 from src.core.memory import MemoryManager
 from src.core.recipes import RecipeStore
-from src.core.dialogue.review_refactor_negotiation import run_review_refactor_dialogue
+from src.core.state.game_state import GameDevState, TaskStatus, TaskType
+from src.sandbox.controller import SandboxController
+
+
+class _PipelineContext:
+    """阶段驱动的执行上下文（M1-01/M1-04 两入口合一）。
+
+    run()（批处理）与 run_with_streaming()（SSE）的区别全部收敛到
+    ``stream`` / ``event_callback`` 两个字段：阶段处理器据此决定事件
+    发不发、图异常外不外抛，流程本体只有一份。
+    """
+
+    __slots__ = (
+        "state", "event_callback", "stream", "start",
+        "sandbox_task", "success", "stop", "graph_ran",
+        "blocked", "smoke_summary", "metrics_recorded",
+    )
+
+    def __init__(self, state, event_callback, stream, start):
+        self.state = state
+        self.event_callback = event_callback
+        self.stream = stream
+        self.start = start
+        self.sandbox_task = None
+        self.success = True
+        self.stop = False
+        self.graph_ran = False
+        self.blocked = False
+        self.smoke_summary = {}
+        #: 配方快速路径由 _run_recipe 自记 run 指标，驱动不得重复计数
+        self.metrics_recorded = False
+
+    async def emit(self, event_type: str, data: Dict[str, Any]) -> None:
+        """发事件；批处理模式（stream=False）静默丢弃——两入口共用一套阶段代码。"""
+        if self.stream and self.event_callback is not None:
+            await self.event_callback(event_type, data)
 
 
 class GameDevWorkflow:
@@ -53,13 +86,17 @@ class GameDevWorkflow:
         self.game_designer = GameDesignerAgent(config)
         self.planner = PlannerAgent(config)
         self.code_generator = CodeGeneratorAgent(config)
-        self.code_reviewer = CodeReviewerAgent(config)
-        self.test_generator = TestGeneratorAgent(config)
-        self.debugger = DebuggerAgent(config)
         self.scene_generator = SceneGeneratorAgent(config)
-        self.refactor_agent = RefactorAgent(config)
-        self.main_reviewer = MainReviewerAgent(config)
-        self.reflector = ReflectorAgent(config)
+        self.requirement_analyzer = RequirementAnalyzerAgent(config)
+        # M2-02/M4-02：UI/音频专家接线。两者此前零调用方——UI 任务落进
+        # code_generator 的占位分支（docs/<id>.md 假装完成），音频任务甚至
+        # 从未进过任务清单。两 Agent 均为 GDM 驱动、execute(state) 入口。
+        self.ui_generator = UIGeneratorAgent(config=config)
+        self.audio_generator = AudioGeneratorAgent(config=config)
+        # M2-03/M2-04：修复角色独立成 DebuggerAgent，workflow 不再直接调
+        # code_generator.fix_code()——所有错误（gd_guard/compile/runtime_smoke/
+        # playtest）统一走 debugger.submit_feedback(state, error_log, source=...)
+        self.debugger = DebuggerAgent(config=config)
 
         # 记忆系统 — 让 Agent 有上下文记忆
         self.memory = MemoryManager()
@@ -68,117 +105,249 @@ class GameDevWorkflow:
         self.recipe_store = RecipeStore()
         self.recipe_enabled = config.get("recipes", {}).get("enabled", True)
 
-        # 多智能体改造第一步：审查↔重构对话协商开关（默认关闭，保持原流水线行为）
-        self.dialogue_enabled = (
-            config.get("agents", {})
-            .get("review_refactor", {})
-            .get("dialogue_enabled", False)
-        )
-        self.dialogue_max_rounds = (
-            config.get("agents", {})
-            .get("review_refactor", {})
-            .get("max_rounds", 3)
-        )
+        # 增量生成：基于影响分析只重新生成变化的文件
+        self.incremental_enabled = config.get("incremental", {}).get("enabled", False)
+        self.incremental = None
+        if self.incremental_enabled:
+            from src.core.incremental import IncrementalGenerator
+            self.incremental = IncrementalGenerator()
 
-        # 多智能体改造第二步：反思回环开关（默认关闭，保持原流水线行为）
-        self.reflector_enabled = (
-            config.get("agents", {}).get("reflector", {}).get("enabled", False)
-        )
-        self.max_reflections = (
-            config.get("agents", {}).get("reflector", {}).get("max_reflections", 1)
-        )
+        # Sandbox 平台集成（Phase 1）
+        self.sandbox = SandboxController(config)
+        sandbox_cfg = config.get("sandbox", {})
+        self.sandbox_enabled = sandbox_cfg.get("enabled", False)
+        self.sandbox_auto_merge = sandbox_cfg.get("auto_merge", True)
+        self.sandbox_auto_rollback = sandbox_cfg.get("auto_rollback", True)
 
         self.graph = self._build_graph()
-
-    # 实时预览：把"项目名"规整为后端 /api/v1/preview/frame 接受的 project_id
-    # （与 src/api/main.py 的 _PREVIEW_PROJECT_RE 完全对齐）
-    _PREVIEW_ID_RE = re.compile(r"^[A-Za-z0-9_\-\.]{1,64}$")
 
     def _resolve_preview_project_id(self, state: "GameDevState") -> str:
         """从 state 推出当前项目的 preview project_id。
 
-        优先级：
-        1. state["preview_project_id"]（已由外部注入）
-        2. project_name（前端输入，做 sanitize）
-        3. requirements 取首个稳定 token（兜底）
-
-        失败时返回 ""，调用方据此判断是否带 project_id 字段。
+        实现已收口到 ``paths.resolve_project_id``（M6-06 单一事实源）：
+        workflow / scene_generator / api 预览端点共用同一解析，
+        不再有第二份 sanitize 规则。
         """
-        existing = state.get("preview_project_id")
-        if isinstance(existing, str) and self._PREVIEW_ID_RE.match(existing):
-            return existing
+        return paths.resolve_project_id(state)
 
-        ctx = state.get("project_context", {}) or {}
-        name = ctx.get("project_name") or ctx.get("requirements") or ""
-        if not isinstance(name, str):
-            return ""
+    def _resolve_preview_task_id(self, state: "GameDevState") -> Optional[str]:
+        """若当前处于沙箱任务工作区，返回 task_id；否则返回 None。"""
+        task = (state.get("sandbox") or {}).get("task")
+        if not task:
+            return None
+        task_id = task.get("task_id")
+        if isinstance(task_id, str) and task_id:
+            return task_id
+        return None
 
-        sanitized = re.sub(r"[^A-Za-z0-9_\-\.]", "_", name).strip("._-")[:64]
-        if sanitized and self._PREVIEW_ID_RE.match(sanitized):
-            return sanitized
-        return ""
+    def _preview_meta(self, state: "GameDevState") -> Dict[str, str]:
+        """构造预览事件共用的 project_id/task_id 字典。"""
+        pid = self._resolve_preview_project_id(state)
+        tid = self._resolve_preview_task_id(state)
+        out: Dict[str, str] = {}
+        if pid:
+            out["project_id"] = pid
+        if tid:
+            out["task_id"] = tid
+        return out
+
+    async def _gd_guard_scan(self, state: GameDevState, event_callback) -> bool:
+        """安全闸门：gd-guard 扫描生成脚本。
+
+        返回 True 表示被拦截（调用方应提前结束工作流），False 表示继续。
+        """
+        try:
+            import src.engine.godot.gd_guard as _gd_guard
+
+            task = (state.get("sandbox") or {}).get("task")
+            scan_dir = None
+            if task and task.get("task_dir"):
+                scan_dir = task["task_dir"]
+            else:
+                project_hint = self._resolve_preview_project_id(state)
+                if project_hint:
+                    scan_dir = str(paths.project_dir(project_hint))
+            if scan_dir and os.path.isdir(scan_dir):
+                # 项目尚未落盘（无 project.godot 且无任何 .gd）时没有可扫对象，
+                # 跳过本次扫描；导出阶段的发布门禁会对完整项目再做一次 gd-guard 扫描。
+                # 否则会把"缺少 project.godot"误判为 block，提前终止整条工作流。
+                has_project = os.path.isfile(os.path.join(scan_dir, "project.godot"))
+                has_gd = False
+                for _root, _dirs, files in os.walk(scan_dir):
+                    if any(f.endswith(".gd") for f in files):
+                        has_gd = True
+                        break
+                if not has_project and not has_gd:
+                    logger.info("gd_guard.skipped_unmaterialized", scan_dir=scan_dir)
+                    return False
+                guard = _gd_guard.scan_project(scan_dir)
+                if guard["available"] and guard["verdict"] == "block":
+                    # 有界反馈回路：findings 喂给修复代理重生成一次 → 写盘 → 重扫；
+                    # 仍拦截才终判失败（多智能体协作减少修改次数的核心闭环）
+                    findings = guard["findings"][:5]
+                    error_lines = [
+                        f"{f.get('file', '')}:{f.get('line', '')} 使用了被禁止的 "
+                        f"{f.get('rule', '')}（{f.get('detail', '')}），请改用节点/物理/Input 等"
+                        f"允许的 API 重写该脚本"
+                        for f in findings
+                    ]
+                    try:
+                        fix_result = await self.debugger.submit_feedback(
+                            state, error_lines, source="gd_guard"
+                        )
+                        new_code = fix_result.get("code_generated") or {}
+                        for rel_path, content in new_code.items():
+                            if not rel_path.endswith(".gd"):
+                                continue
+                            rel = rel_path
+                            if rel.startswith("res://"):
+                                rel = rel[len("res://"):]
+                            disk = os.path.join(scan_dir, rel.replace("/", os.sep))
+                            os.makedirs(os.path.dirname(disk) or scan_dir, exist_ok=True)
+                            with open(disk, "w", encoding="utf-8") as f:
+                                f.write(content)
+                        state["warnings"] = list(state.get("warnings", [])) + [
+                            "gd-guard 拦截后已自动重生成一轮，复检结果见后续扫描"
+                        ]
+                        guard = _gd_guard.scan_project(scan_dir)
+                    except Exception as fix_err:  # noqa: BLE001
+                        logger.warning("gd_guard.feedback_loop_failed", error=str(fix_err))
+                    if guard["available"] and guard["verdict"] == "block":
+                        findings = guard["findings"][:5]
+                        state["warnings"] = list(state.get("warnings", [])) + [
+                            f"gd-guard 重生成后仍拦截: {f.get('file','')}:{f.get('line','')} {f.get('detail','')}" for f in findings
+                        ]
+                        await event_callback("scene_error", {"message": "gd-guard 安全闸门拦截了危险脚本（重生成后仍未通过），已阻止运行/出包"})
+                        state["runnable"] = False
+                        return True
+        except Exception:  # noqa: BLE001
+            pass  # 闸门缺失/异常不阻塞主流程(失败开放)
+        return False
 
     def _build_graph(self):
         """构建LangGraph状态图，返回编译后的可执行图"""
         workflow = StateGraph(GameDevState)
 
-        # 添加所有节点
+        # 添加所有节点（精简为 6 个核心节点）
+        workflow.add_node("requirement_analyzer", self._requirement_analyzer_node)
         workflow.add_node("game_designer", self._game_designer_node)
         workflow.add_node("planner", self._planner_node)
         workflow.add_node("orchestrator", self._orchestrator_node)
         workflow.add_node("code_generator", self._code_generator_node)
-        workflow.add_node("code_reviewer", self._code_reviewer_node)
-        workflow.add_node("refactor", self._refactor_node)
-        workflow.add_node("test_generator", self._test_generator_node)
-        workflow.add_node("debugger", self._debugger_node)
-        workflow.add_node("main_reviewer", self._main_reviewer_node)
-        # 对话协商节点（仅在开启时挂到主路径，常驻定义不影响旧行为）
-        workflow.add_node("review_refactor_dialogue", self._review_refactor_dialogue_node)
-        # 反思节点（多智能体改造第二步，常驻定义，仅在开启时接入主路径）
-        workflow.add_node("reflector", self._reflector_node)
 
-        # 入口点
-        workflow.set_entry_point("game_designer")
+        # 入口点：需求解析 → 游戏设计
+        workflow.set_entry_point("requirement_analyzer")
+        workflow.add_edge("requirement_analyzer", "game_designer")
 
         # 固定边：线性流水线段
         workflow.add_edge("game_designer", "planner")
         workflow.add_edge("planner", "orchestrator")
-        workflow.add_edge("code_generator", "code_reviewer")
-        workflow.add_edge("test_generator", "main_reviewer")
-        workflow.add_edge("debugger", "orchestrator")
+        workflow.add_edge("orchestrator", "code_generator")
 
-        # 多智能体改造第二步：开启反思时，main_reviewer -> reflector -> orchestrator
-        if self.reflector_enabled:
-            workflow.add_edge("main_reviewer", "reflector")
-            workflow.add_edge("reflector", "orchestrator")
-        else:
-            workflow.add_edge("main_reviewer", "orchestrator")
-
-        if self.dialogue_enabled:
-            # 多智能体模式：审查与重构通过多轮对话协商，而非单向交接
-            workflow.add_edge("code_reviewer", "review_refactor_dialogue")
-            workflow.add_edge("review_refactor_dialogue", "test_generator")
-        else:
-            # 原流水线：审查 → 重构 → 测试
-            workflow.add_edge("code_reviewer", "refactor")
-            workflow.add_edge("refactor", "test_generator")
-
-        # 条件边：orchestrator 根据当前状态路由到不同节点
+        # 条件边：code_generator 完成后回到 orchestrator，orchestrator 决定继续还是结束
         workflow.add_conditional_edges(
-            "orchestrator",
-            self._route_next,
+            "code_generator",
+            self._route_after_code_generator,
             {
-                "code_generator": "code_generator",
-                "test_generator": "test_generator",
-                "debugger": "debugger",
-                "planner": "planner",  # 多智能体改造第二步：反思触发重规划
+                "continue": "orchestrator",
                 END: END,
             },
         )
 
         return workflow.compile()
 
+    # ── Sandbox 自动同步 ──
+
+    def _wrap_code_node(self, node_name: str):
+        """包装代码生成类节点，执行后自动同步新增/修改文件到沙箱工作区。"""
+        real_method = getattr(self, f"_{node_name}_node")
+
+        async def wrapper(state: GameDevState) -> Dict[str, Any]:
+            """执行真实节点并同步产出文件到沙箱工作区。"""
+            result = await real_method(state)
+            self._sandbox_sync_code_generated(state, result)
+            return result
+
+        return wrapper
+    def _sandbox_sync_code_generated(self, state: GameDevState, node_result: Dict[str, Any]) -> None:
+        """若启用沙箱，将 node_result 中 code_generated 的变更同步到任务工作区。"""
+        if not getattr(self, "sandbox_enabled", False):
+            return
+        task = (state.get("sandbox") or {}).get("task")
+        if not task:
+            return
+        new_files = node_result.get("code_generated") or {}
+        if not new_files:
+            return
+        for rel_path, content in new_files.items():
+            try:
+                self.sandbox.modify(task, rel_path, content)
+            except Exception as e:
+                self.logger.warning("sandbox_sync_failed", path=rel_path, error=str(e))
+
+    # ========== 增量生成 ==========
+
+    def _apply_incremental_scope(self, state: GameDevState) -> None:
+        """若启用增量生成且检测到 GDM 变更，过滤任务计划与代码生成范围。"""
+        if not getattr(self, "incremental_enabled", False) or not self.incremental:
+            return
+
+        project_name = state.get("project_context", {}).get("project_name", "default")
+        try:
+            previous_context = self.memory.project_memory.get_relevant_context(project_name)
+        except Exception:
+            previous_context = {}
+
+        old_gdm = (previous_context.get("game_design_model") or {}) if isinstance(previous_context, dict) else {}
+        new_gdm = state.get("game_design_model") or {}
+
+        if not old_gdm or old_gdm == new_gdm:
+            return
+
+        needed, changed = self.incremental.should_regenerate(
+            {"game_design_model": old_gdm},
+            {"game_design_model": new_gdm},
+        )
+        if not needed or not changed:
+            return
+
+        impacted = self.incremental.compute_impact(list(changed))
+        state["incremental_scope"] = {
+            "impacted_files": sorted(impacted),
+            "changed_files": sorted(changed),
+        }
+
+        filtered_tasks = self.incremental.filter_task_plan(state.get("task_plan", []), impacted)
+        if filtered_tasks:
+            state["task_plan"] = filtered_tasks
+
+        filtered_code = self.incremental.filter_code_generated(state.get("code_generated", {}), impacted)
+        if filtered_code:
+            state["code_generated"] = filtered_code
+
+        self.logger.info(
+            "incremental_scope_applied",
+            changed=len(changed),
+            impacted=len(impacted),
+            tasks=len(filtered_tasks),
+        )
+
     # ========== 节点实现 ==========
+
+    async def _requirement_analyzer_node(self, state: GameDevState) -> Dict[str, Any]:
+        """需求解析节点 — 将自然语言需求转化为结构化 Game Spec"""
+        try:
+            result = await self.requirement_analyzer.execute(state)
+            spec = result.get("game_spec")
+            if spec:
+                self.log_action("requirement_analyzed", {"genre": spec.get("game", {}).get("genre", "")})
+            return {
+                "game_spec": spec,
+                "current_phase": "requirement_analyzed",
+            }
+        except Exception as e:
+            self.logger.warning("requirement_analyzer_failed", error=str(e))
+            return {"current_phase": "requirement_analyzed"}
 
     async def _game_designer_node(self, state: GameDevState) -> Dict[str, Any]:
         """游戏设计节点 — 生成 Game Design Model"""
@@ -194,6 +363,7 @@ class GameDevWorkflow:
     async def _planner_node(self, state: GameDevState) -> Dict[str, Any]:
         """规划节点 — 解析需求并生成任务计划"""
         try:
+            self._apply_incremental_scope(state)
             plan_result = await self.planner.plan(state)
             is_dict = isinstance(plan_result, dict)
             task_plan = plan_result.get("tasks", []) if is_dict else plan_result
@@ -213,271 +383,292 @@ class GameDevWorkflow:
             return {"error_log": [f"Planner failed: {e}"], "current_phase": "error"}
 
     async def _code_generator_node(self, state: GameDevState) -> Dict[str, Any]:
-        """代码生成节点 — 根据当前任务生成 GDScript 代码
+        """代码生成节点 — 执行完整 Pipeline：generate → review → refactor → test → fix → final_check
 
-        只返回新生成的代码，code_generated 的合并由 reducer 自动完成。
+        内部由 CodeGeneratorAgent.run_pipeline() 协调各 Phase，
+        只返回一个汇总结果，code_generated 的合并由 reducer 自动完成。
+
+        M2-02/M4-02：ui/audio 任务先按类型分派给对应专家 Agent
+        （UIGeneratorAgent / AudioGeneratorAgent），产出真实产物后才标记
+        完成。此前这两类任务落到 code_generator 的非代码占位分支——
+        返回一份 docs/<id>.md 把任务标记完成，任务清单显示"完成"，
+        实际什么都没生成（"假装完成"）。
+        """
+        task = self._current_task(state)
+        task_type = (task or {}).get("type", TaskType.CODE.value)
+        if task_type == TaskType.UI.value:
+            return await self._run_specialist_task(state, task, self.ui_generator, "ui")
+        if task_type == TaskType.AUDIO.value:
+            return await self._run_specialist_task(state, task, self.audio_generator, "audio")
+        if task_type == TaskType.SCENE.value:
+            # M2-06：scene 任务归队——场景生成走图内分发，不再图外并行
+            return await self._run_scene_task(state, task)
+        try:
+            pipeline_result = await self.code_generator.run_pipeline(state)
+            return pipeline_result
+        except Exception as e:
+            return {"error_log": [f"Code generator pipeline failed: {e}"], "current_phase": "error"}
+
+    async def _run_scene_task(
+        self, state: GameDevState, task: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """M2-06：scene 任务归队——场景生成走图内分发。
+
+        与 ui/audio 的区别：scene_generator 的产物字段（scene_status /
+        scene_description / scene_path / scene_ir ...）由 _run_scene_generation
+        直接写进传入的 state dict，且事件（scene_start/complete/...）需要送达
+        SSE 流。图内节点没有 event_callback，因此：
+        - 事件先缓冲进返回值的 scene_events（state 通道，add reducer），
+          由 run_with_streaming 的 _replay_scene_events 在节点结束后回放
+          ——IR 落盘（_run_scene_generation 内同步完成）仍先于事件外发，
+          "落盘先于 scene_complete"契约不变；
+        - 场景字段显式放进返回值，经图通道合并（LangGraph 会静默丢弃
+          未声明通道的键，故 GameDevState 已补 scene_ir/scene_compile_errors/
+          scene_events 三个通道）。
+        """
+        buffered_events: List[Dict[str, Any]] = []
+
+        async def _buffer_cb(event_type, data):
+            buffered_events.append({"type": event_type, "data": data})
+
+        await self._run_scene_generation(state, _buffer_cb)
+
+        scene_status = state.get("scene_status")
+        task_plan = self._mark_task_completed(
+            state,
+            task,
+            status=TaskStatus.FAILED.value if scene_status == "error" else TaskStatus.COMPLETED.value,
+        )
+        self.log_action(
+            "scene_task_dispatched",
+            {"task_id": task.get("id"), "scene_status": scene_status},
+        )
+
+        increment: Dict[str, Any] = {
+            "task_plan": task_plan,
+            "current_phase": "code_generated",
+            "scene_events": buffered_events,
+        }
+        for key in (
+            "scene_status", "scene_description", "scene_path",
+            "scene_error", "scene_compile_errors", "scene_ir",
+        ):
+            if key in state:
+                increment[key] = state[key]
+        # _run_scene_generation 把场景描述写进了（快照的）code_generated，
+        # 这里显式回传该 delta，让图通道合并下游校验/导出依赖的文件
+        scene_json = (state.get("code_generated") or {}).get("scenes/scene_description.json")
+        if scene_json:
+            increment["code_generated"] = {"scenes/scene_description.json": scene_json}
+        return increment
+
+    async def _replay_scene_events(self, buffered: List[Dict[str, Any]], event_callback) -> None:
+        """把图内 scene 任务缓冲的事件转成 SSE 事件（保持原有顺序与载荷）。"""
+        for event in buffered or []:
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get("type")
+            if not event_type:
+                continue
+            await event_callback(event_type, event.get("data") or {})
+
+    async def _run_specialist_task(
+        self,
+        state: GameDevState,
+        task: Dict[str, Any],
+        agent: Any,
+        label: str,
+    ) -> Dict[str, Any]:
+        """把 ui/audio 任务派给专家 Agent，产物入 state 后标记任务完成。
+
+        失败语义（不假装完成）：
+        - 专家返回 error_log → 任务标 failed，错误进 state.error_log；
+        - 专家抛异常 → 节点返回 error 阶段（与 code pipeline 失败一致）；
+        - 专家返回空产物但无 error_log（如 GDM 没有 UI 需求）→ 无内容
+          可生成，标记 completed 是正确语义。
         """
         try:
-            current_task_id = state.get("current_task_id")
-            task_plan = state.get("task_plan", [])
-
-            current_task = None
-            for task in task_plan:
-                if task.get("id") == current_task_id:
-                    current_task = task
-                    break
-
-            if not current_task:
-                return {"current_phase": "no_task"}
-
-            # 注入记忆上下文
-            memory_context = self.memory.get_context_for_agent(
-                "code_generator", query=current_task.get("name", "")
-            )
-            if memory_context:
-                state = {**state, "_memory_context": memory_context}
-
-            code_artifacts = await self.code_generator.generate(state, current_task)
-
-            # 标记任务完成
-            updated_plan = [dict(t) for t in task_plan]
-            for task in updated_plan:
-                if task.get("id") == current_task_id:
-                    task["status"] = TaskStatus.COMPLETED.value
-                    break
-
-            # 只返回新代码，reducer 自动合并到 code_generated
-            new_code = {art["file_path"]: art["content"] for art in code_artifacts}
-
-            # 统一验证 — GDScript 语法检查
-            warnings = []
-            try:
-                from src.utils.unified_validator import validate_all
-                validation = validate_all(new_code)
-                if validation.has_errors:
-                    warnings.append(
-                        f"代码验证发现 {len(validation.errors)} 个错误: "
-                        + "; ".join(e.get("message", "") for e in validation.errors[:3])
-                    )
-            except Exception:
-                pass
-
-            return {
-                "code_generated": new_code,
-                "code_artifacts": code_artifacts,
-                "task_plan": updated_plan,
-                "current_phase": "code_generated",
-                "warnings": warnings,
-            }
+            result = await agent.execute(state) or {}
         except Exception as e:
-            return {"error_log": [f"Code generator failed: {e}"], "current_phase": "error"}
+            self.log_error(f"{label}_task_failed", {"error": str(e), "task_id": task.get("id")})
+            return {"error_log": [f"{label} task failed: {e}"], "current_phase": "error"}
 
-    async def _code_reviewer_node(self, state: GameDevState) -> Dict[str, Any]:
-        """代码审查节点 — 审查生成的 GDScript 代码"""
-        try:
-            review_result = await self.code_reviewer.review(state)
-            return {"current_phase": "code_reviewed", "review_result": review_result}
-        except Exception as e:
-            return {"error_log": [f"Code reviewer failed: {e}"], "current_phase": "error"}
+        error_log = result.get("error_log") or []
+        task_plan = self._mark_task_completed(
+            state, task, status=TaskStatus.FAILED.value if error_log else TaskStatus.COMPLETED.value
+        )
+        self.log_action(
+            f"{label}_task_dispatched",
+            {"task_id": task.get("id"), "failed": bool(error_log)},
+        )
 
-    async def _refactor_node(self, state: GameDevState) -> Dict[str, Any]:
-        """重构节点 — 分析代码质量并重构"""
-        try:
-            result = await self.refactor_agent.execute(state)
+        increment: Dict[str, Any] = {
+            "task_plan": task_plan,
+            "current_phase": "code_generated",
+        }
+        # 专家产物原样并入 state（ui_scenes/audio_assets 有 merge_dicts
+        # reducer，code_generated/message_bus 同样安全）
+        for key in ("ui_scenes", "audio_assets", "code_generated", "message_bus", "error_log"):
+            if key in result:
+                increment[key] = result[key]
+        return increment
 
-            # 重构后验证
-            refactored_code = result.get("code_generated", {})
-            if refactored_code:
-                try:
-                    from src.utils.unified_validator import validate_all
-                    validation = validate_all(refactored_code)
-                    if validation.has_errors:
-                        original_code = state.get("code_generated", {})
-                        result["code_generated"] = original_code
-                        result.setdefault("warnings", []).append(
-                            f"重构后验证失败（{len(validation.errors)}个错误），已回退: "
-                            + "; ".join(e.get("message", "") for e in validation.errors[:3])
-                        )
-                except Exception:
-                    pass
+    def _current_task(self, state: GameDevState) -> Optional[Dict[str, Any]]:
+        """从 state 提取当前任务（与 code_generator._get_current_task 同源）。"""
+        current_task_id = state.get("current_task_id")
+        if not current_task_id:
+            return None
+        for task in state.get("task_plan", []):
+            if task.get("id") == current_task_id:
+                return task
+        return None
 
-            return result
-        except Exception as e:
-            return {"error_log": [f"Refactor failed: {e}"], "current_phase": "error"}
-
-    async def _review_refactor_dialogue_node(self, state: GameDevState) -> Dict[str, Any]:
-        """审查↔重构 对话协商节点（多智能体改造第一步）
-
-        调用 DialogueSession 让 code_reviewer(指导者) 与 refactor(助手) 多轮协商，
-        直至审查通过或达到 max_rounds。全程 transcript 写回 state，使协作可见。
-        """
-        try:
-            result = await run_review_refactor_dialogue(
-                self.code_reviewer,
-                self.refactor_agent,
-                state,
-                max_rounds=self.dialogue_max_rounds,
-            )
-            return result
-        except Exception as e:
-            # 兜底：对话失败不阻断主流程，退化为旧行为（仅审查，不重构）
-            self.logger.error("review_refactor_dialogue_failed", error=str(e))
-            try:
-                review_result = await self.code_reviewer.review(state)
-            except Exception:
-                review_result = {}
-            return {
-                "current_phase": "code_reviewed",
-                "review_result": review_result,
-                "error_log": [f"review_refactor_dialogue failed: {e}"],
-            }
-
-    async def _test_generator_node(self, state: GameDevState) -> Dict[str, Any]:
-        """测试生成节点 — 为 GDScript 代码生成 GUT 测试用例"""
-        try:
-            current_task_id = state.get("current_task_id")
-            task_plan = state.get("task_plan", [])
-            test_code = await self.test_generator.generate(state)
-
-            updated_plan = [dict(t) for t in task_plan]
-            for task in updated_plan:
-                if task.get("id") == current_task_id:
-                    task["status"] = TaskStatus.COMPLETED.value
-                    break
-
-            return {
-                "code_generated": test_code,
-                "task_plan": updated_plan,
-                "current_phase": "test_generated",
-            }
-        except Exception as e:
-            return {"error_log": [f"Test generator failed: {e}"], "current_phase": "error"}
+    def _mark_task_completed(
+        self, state: GameDevState, task: Dict[str, Any], status: str = TaskStatus.COMPLETED.value
+    ) -> List[Dict[str, Any]]:
+        """更新任务计划中指定任务的状态，返回新的任务计划。"""
+        task_plan = [dict(t) for t in state.get("task_plan", [])]
+        for t in task_plan:
+            if t.get("id") == task.get("id"):
+                t["status"] = status
+        return task_plan
 
     async def _orchestrator_node(self, state: GameDevState) -> Dict[str, Any]:
-        """编排节点 — 调度下一个任务"""
+        """编排节点 — 调度下一个任务。
+
+        M2-01：派活逻辑只保留 OrchestratorAgent 一份实现，本节点退化为
+        转发器（与其余节点同构）。此前这里另有一份
+        ``_get_all_ready_tasks`` 重复实现，``self.orchestrator`` 实例化后
+        从未被调用——两份实现漂移风险 + Agent 层空转，同时消除。
+        """
         try:
-            task_plan = state.get("task_plan", [])
-            current_phase = state.get("current_phase", "")
-            fix_attempts = state.get("fix_attempts", 0)
-            max_fix = self.config.get("agents", {}).get("debugger", {}).get("max_fix_attempts", 5)
-
-            # 有错误且未超过修复次数限制 → 路由到 debugger
-            error_log = state.get("error_log", [])
-            if error_log and current_phase != "fix_applied" and fix_attempts < max_fix:
-                return {
-                    "current_phase": "needs_fix",
-                    "fix_attempts": fix_attempts + 1,
-                }
-
-            # 选择下一个待执行任务
-            ready_tasks = self._get_all_ready_tasks(task_plan)
-            if not ready_tasks:
-                return {"current_phase": "workflow_complete", "is_complete": True}
-
-            next_task = ready_tasks[0]
-            return {
-                "current_task_id": next_task.get("id"),
-                "ready_task_ids": [t.get("id") for t in ready_tasks],
-                "current_phase": "task_assigned",
-            }
+            return await self.orchestrator.execute(state)
         except Exception as e:
             return {"error_log": [f"Orchestrator failed: {e}"], "current_phase": "error"}
 
-    async def _main_reviewer_node(self, state: GameDevState) -> Dict[str, Any]:
-        """主审查节点：最终代码二次审查 + 场景/人物/环境设计审查。"""
-        try:
-            return await self.main_reviewer.execute(state)
-        except Exception as e:
-            return {
-                "main_review_result": {"passed": False, "error": str(e)},
-                "design_review_result": {"passed": False, "warnings": [str(e)]},
-                "error_log": [f"Main reviewer failed: {e}"],
-                "current_phase": "main_review_error",
-            }
-
-    async def _reflector_node(self, state: GameDevState) -> Dict[str, Any]:
-        """反思节点（多智能体改造第二步）
-
-        在 main_reviewer 之后复盘整次运行，判断是否需要重规划。
-        结果写入 reflection_result / reflection_count，由 _route_next 决定是否回到 planner。
-        """
-        try:
-            result = await self.reflector.execute(state)
-            count = state.get("reflection_count", 0) + 1
-            return {
-                "reflection_result": result,
-                "reflection_count": count,
-                "current_phase": "reflected",
-            }
-        except Exception as e:
-            self.logger.error("reflector_failed", error=str(e))
-            return {
-                "reflection_result": {"verdict": "ok", "replan_needed": False, "error": str(e)},
-                "reflection_count": state.get("reflection_count", 0) + 1,
-                "current_phase": "reflected",
-                "error_log": [f"Reflector failed: {e}"],
-            }
-
-    async def _debugger_node(self, state: GameDevState) -> Dict[str, Any]:
-        """调试节点 — 分析 GDScript 错误并生成修复"""
-        try:
-            error_log = state.get("error_log", [])
-            fix_result = await self.debugger.analyze_and_fix(state, error_log)
-            return {
-                **fix_result,
-                "current_phase": "fix_applied",
-            }
-        except Exception as e:
-            return {"error_log": [f"Debugger failed: {e}"], "current_phase": "unrecoverable"}
-
     # ========== 路由逻辑 ==========
 
-    def _route_next(self, state: GameDevState) -> str:
-        """条件路由：根据当前状态决定下一个节点"""
-        current_phase = state.get("current_phase", "")
-
-        # 工作流完成
-        if current_phase == "workflow_complete" or state.get("is_complete"):
+    def _route_after_code_generator(self, state: GameDevState) -> str:
+        """code_generator 完成后的路由：继续下一个任务或结束。"""
+        if state.get("is_complete"):
             return END
-
-        # 多智能体改造第二步：反思判定需要重规划，且未超过最大反思次数 → 回到 planner
-        refl = state.get("reflection_result") or {}
-        if (
-            self.reflector_enabled
-            and refl.get("replan_needed")
-            and current_phase == "reflected"
-            and state.get("reflection_count", 0) < self.max_reflections
-        ):
-            return "planner"
-
-        # 需要修复 → debugger
-        if current_phase == "needs_fix":
-            return "debugger"
-
-        # 任务分配 → 根据任务类型路由
-        current_task_id = state.get("current_task_id")
-        if not current_task_id:
-            return END
-
-        task_plan = state.get("task_plan", [])
-        current_task = None
-        for task in task_plan:
-            if task.get("id") == current_task_id:
-                current_task = task
-                break
-
-        if not current_task:
-            return END
-
-        task_type = current_task.get("type", "code")
-        if task_type == TaskType.TEST.value:
-            return "test_generator"
-        elif task_type in self._NON_CODE_TASK_TYPES:
-            return END
-        else:
-            return "code_generator"
+        return "continue"
 
     # ========== 工具方法 ==========
+
+    def _sandbox_project_config(self, state: GameDevState) -> Optional[Dict[str, Any]]:
+        """若 Sandbox 启用，返回指向任务工作区的 Godot 配置副本；否则返回 None。"""
+        if not getattr(self, "sandbox_enabled", False):
+            return None
+        task = (state.get("sandbox") or {}).get("task")
+        if not task:
+            return None
+        task_dir = task.get("task_dir")
+        if not task_dir:
+            return None
+        cfg = dict(self.config)
+        godot_cfg = dict(cfg.get("godot") or {})
+        godot_cfg["project_path"] = task_dir
+        cfg["godot"] = godot_cfg
+        return cfg
+
+    def _godot_project_config(self, state: GameDevState) -> Optional[Dict[str, Any]]:
+        """Godot 流水线（写盘/编译校验/冒烟/playtest）应使用的配置。
+
+        优先级：Sandbox 任务工作区 > projects/<project_id>/。
+
+        非沙箱模式此前直接沿用全局 ``godot.project_path``（缺省取环境变量
+        ``GODOT_PROJECT_PATH``），于是生成物会写到一个与项目无关的固定目录；
+        指向仓库根时会**覆盖 scripts/、scenes/ 下的已跟踪文件**（实测发生过）。
+        这与 paths 契约（生成项目位于 projects/<project_id>/）以及 eval 的
+        project_completeness 指标（检查 projects/<pid>/ 下的 project.godot、
+        *.tscn、*.gd）都矛盾——非沙箱模式那条指标因此永远不可能通过。
+        Sandbox 模式本就按任务覆盖 project_path，这里把同一模式推广到主线。
+
+        返回 None 表示无法确定目标（project_id 非法等），调用方退回 self.config。
+        """
+        sandbox_cfg = self._sandbox_project_config(state)
+        if sandbox_cfg is not None:
+            return sandbox_cfg
+
+        pid = self._resolve_preview_project_id(state)
+        if not pid:
+            return None
+        try:
+            project_dir = paths.ensure_project_dir(pid)
+        except (ValueError, OSError) as e:
+            self.log_error("godot_project_dir_failed", {"error": str(e)})
+            return None
+
+        self._ensure_project_skeleton(project_dir, state)
+        cfg = dict(self.config)
+        godot_cfg = dict(cfg.get("godot") or {})
+        godot_cfg["project_path"] = str(project_dir)
+        cfg["godot"] = godot_cfg
+        return cfg
+
+    def _ensure_project_skeleton(self, project_dir, state: GameDevState) -> None:
+        """确保目标目录内有 project.godot。
+
+        ``GodotEditor.validate()`` 要求 project_path 下有 project.godot，而真正的
+        写盘发生在 validate() 之后；缺这一步非沙箱模式会直接判"未配置项目"跳过。
+        优先用已生成的内容，其次退回最小工程模板。
+        """
+        project_godot = project_dir / "project.godot"
+        if project_godot.is_file():
+            return
+        content = (state.get("code_generated") or {}).get("project.godot")
+        if not content:
+            try:
+                from src.engine.godot.scene_to_godot import _minimal_project_godot
+
+                scene_desc = state.get("scene_description") or {}
+                scene_name = scene_desc.get("scene_name") or "GameScene"
+                content = _minimal_project_godot(scene_name)
+            except Exception as e:  # noqa: BLE001
+                self.log_error("project_skeleton_failed", {"error": str(e)})
+                return
+        try:
+            project_godot.write_text(content, encoding="utf-8")
+        except OSError as e:
+            self.log_error("project_skeleton_write_failed", {"error": str(e)})
+
+    def _project_materialized(self, state: GameDevState) -> bool:
+        """目标项目目录里是否已有场景文件（判定是否需要真正落盘构建）。
+
+        只读判断，不触发 _godot_project_config 的建目录副作用。
+        """
+        task = (state.get("sandbox") or {}).get("task")
+        if task and task.get("task_dir"):
+            base = task["task_dir"]
+        else:
+            pid = self._resolve_preview_project_id(state)
+            if not pid:
+                return False
+            try:
+                base = str(paths.project_dir(pid))
+            except ValueError:
+                return False
+        scene_path = state.get("scene_path") or "res://scenes/main.tscn"
+        rel = scene_path.removeprefix("res://").replace("/", os.sep)
+        return os.path.isfile(os.path.join(base, rel))
+
+    def _sandbox_cleanup_if_needed(self, project_id: str) -> None:
+        """当项目沙箱任务数超过阈值时，自动清理最旧的任务。"""
+        if not getattr(self, "sandbox_enabled", False) or not getattr(self, "sandbox", None):
+            return
+        try:
+            tasks = self.sandbox.workspace.list_tasks(project_id)
+            threshold = int((self.config.get("sandbox") or {}).get("cleanup_threshold", 20))
+            if len(tasks) <= threshold:
+                return
+            keep_last = int((self.config.get("sandbox") or {}).get("cleanup_keep_last", 10))
+            max_age_hours = int((self.config.get("sandbox") or {}).get("cleanup_max_age_hours", 168))
+            result = self.sandbox.cleanup(project_id, keep_last=keep_last, max_age_hours=max_age_hours)
+            if result.get("removed"):
+                self.log_action("sandbox_auto_cleanup", result)
+        except Exception as e:  # noqa: BLE001
+            self.logger.warning("sandbox_cleanup_failed", error=str(e))
 
     def log_action(self, action: str, details: Optional[Dict] = None) -> None:
         """记录操作日志（与 BaseAgent.log_action 语义一致）"""
@@ -488,36 +679,39 @@ class GameDevWorkflow:
         safe_details = {(k if k != "error" else "detail_error"): v for k, v in (details or {}).items()}
         self.logger.error("agent_error", error_message=error, **safe_details)
 
-    _NON_CODE_TASK_TYPES = {
-        TaskType.SCENE.value,
-        TaskType.DOCUMENTATION.value,
-        TaskType.CONFIG.value,
-        TaskType.UI.value,
-        "scene", "documentation", "config", "ui",
-    }
-
-    def _is_task_completed(self, task_plan: List[Dict], task_id: str) -> bool:
-        for task in task_plan:
-            if task.get("id") == task_id:
-                return task.get("status") == TaskStatus.COMPLETED.value
-        return False
-
-    def _get_all_ready_tasks(self, task_plan: List[Dict]) -> List[Dict]:
-        """获取所有依赖已满足的待执行任务"""
-        ready = []
-        for task in task_plan:
-            if task.get("status") != TaskStatus.PENDING.value:
-                continue
-            dependencies = task.get("dependencies", [])
-            all_deps_met = all(
-                self._is_task_completed(task_plan, dep_id)
-                for dep_id in dependencies
-            )
-            if all_deps_met:
-                ready.append(task)
-        return ready
-
     # ========== 场景生成（与主图并行） ==========
+
+    def _persist_scene_ir(self, state: GameDevState, scene_ir) -> None:
+        """把工作流生成的 Scene IR 落盘到 projects/<pid>/.scene_ir.json 或沙箱任务工作区。
+
+        预览端点（/api/v1/preview/frame?task_id=...）优先读取该文件构建场景，
+        替代旧的硬编码 default_scene_ir 抢跑（P0-1）。
+        requirements 一并落盘，供美术指导器按需求关键词匹配主题包。
+        """
+        if scene_ir is None:
+            return
+        pid = self._resolve_preview_project_id(state)
+        if not pid:
+            return
+        try:
+            ir_data = scene_ir.model_dump() if hasattr(scene_ir, "model_dump") else dict(scene_ir)
+            payload = {
+                "project_id": pid,
+                "requirements": (state.get("project_context", {}) or {}).get("requirements", ""),
+                "scene_ir": ir_data,
+            }
+            # 沙箱优先：写入任务工作区，便于预览端点按 task_id 直接读取
+            task = (state.get("sandbox") or {}).get("task")
+            if task and task.get("task_dir"):
+                ir_path = os.path.join(task["task_dir"], ".scene_ir.json")
+            else:
+                proj_dir = paths.ensure_project_dir(pid)
+                ir_path = str(paths.scene_ir_path(pid))
+            with open(ir_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            self.log_action("scene_ir_persisted", {"path": ir_path, "genre": ir_data.get("genre")})
+        except Exception as e:  # noqa: BLE001
+            self.log_error("scene_ir_persist_failed", {"error": str(e)})
 
     async def _run_scene_generation(self, state: GameDevState, event_callback):
         """并行运行场景生成（与代码生成同时进行）"""
@@ -530,6 +724,18 @@ class GameDevWorkflow:
             state["scene_path"] = result.get("scene_path", "")
             state["scene_error"] = result.get("scene_error")
 
+            # IR 落盘须先于 scene_complete 事件：前端收到 project_id 才开始轮询预览
+            scene_ir_obj = result.get("scene_ir")
+            if scene_ir_obj is not None:
+                # 存进 state 供配方沉淀（save_recipe）复用：配方命中时不跑场景生成，
+                # 若配方不带 IR，预览端点会回退到通用 platformer 主题（品类错配）
+                state["scene_ir"] = (
+                    scene_ir_obj.model_dump()
+                    if hasattr(scene_ir_obj, "model_dump")
+                    else scene_ir_obj
+                )
+                await asyncio.to_thread(self._persist_scene_ir, state, scene_ir_obj)
+
             if result.get("compile_errors"):
                 state.setdefault("scene_compile_errors", []).extend(result["compile_errors"])
 
@@ -537,29 +743,29 @@ class GameDevWorkflow:
             if scene_desc:
                 scene_json = json.dumps(scene_desc, indent=2, ensure_ascii=False)
                 state["code_generated"]["scenes/scene_description.json"] = scene_json
-
-            # 场景生成后立即执行人物、环境和玩法闭环审查。
-            design_review = self.main_reviewer.review_game_design(state)
-            state["design_review_result"] = design_review
-            await event_callback("design_review", design_review)
+                # Sandbox：同步场景描述到任务工作区
+                self._sandbox_sync_code_generated(state, {
+                    "code_generated": {"scenes/scene_description.json": scene_json}
+                })
 
             if status == "built":
                 msg = "Godot 场景已生成！请在 Godot Editor 中查看"
-                pid = self._resolve_preview_project_id(state)
                 await event_callback("scene_complete", {
                     "message": msg,
                     "scene_path": result.get("scene_path", ""),
                     "object_count": len(scene_desc.get("game_objects", [])) if scene_desc else 0,
-                    **({"project_id": pid} if pid else {}),
+                    **self._preview_meta(state),
                 })
             elif status == "skipped":
                 await event_callback("scene_skipped", {
                     "message": result.get("message", "场景描述已生成，Godot 未构建"),
                     "reason": result.get("scene_skip_reason", "unknown"),
+                    **self._preview_meta(state),
                 })
             else:
                 await event_callback("scene_error", {
                     "message": result.get("scene_error", "场景生成失败"),
+                    **self._preview_meta(state),
                 })
         except Exception as e:
             state["scene_status"] = "error"
@@ -569,17 +775,24 @@ class GameDevWorkflow:
     # ========== Godot 编译闭环 ==========
 
     async def _godot_compile_loop(self, state: GameDevState, event_callback, max_rounds: int = 3):
-        """Godot 编译闭环：导入 → 编译 → 读错误 → 自动修复 → 重编译"""
-        from src.engine.godot.godot_http_client import GodotHTTPClient
+        """Godot 编译闭环：导入 → 编译 → 读错误 → 自动修复 → 重编译
+
+        M6-03/04：8765 HTTP 编辑器插件通路已整体移除（要求人肉开 Godot 并
+        启用插件，headless 时代无价值），编译只走 headless 一条路。
+        """
+
+        sandbox_cfg = self._sandbox_project_config(state)
+        use_sandbox = sandbox_cfg is not None
+        project_cfg = self._godot_project_config(state) or self.config
 
         # —— 编译闭环模式路由 ——
-        # auto    : 配置了 Godot 引擎路径则走 headless（无需编辑器 GUI），否则退回 8765 HTTP
+        # auto    : 配置了 Godot 引擎路径则走 headless（无需编辑器 GUI），否则报错
         # headless: 始终走 headless（未配置引擎路径则报错，不退回）
-        # http    : 始终走 8765 编辑器插件（需打开 Godot 并启用插件）
+        # http    : 已废弃（8765 编辑器插件通路已移除），按未配置引擎处理
         compile_mode = self.config.get("godot", {}).get("compile_mode", "auto")
         if compile_mode in ("auto", "headless"):
             from src.engine.godot import GodotEditor
-            editor = GodotEditor(self.config)
+            editor = GodotEditor(project_cfg)
             valid, _editor_msg = editor.validate()
             if valid:
                 await self._godot_compile_loop_headless(state, event_callback, max_rounds, editor)
@@ -590,82 +803,19 @@ class GameDevWorkflow:
                     "message": "未配置 Godot 引擎路径（设置 godot.editor_path 或环境变量 GODOT_EDITOR_PATH），无法使用 headless 编译",
                 })
                 return
-        # 以下为原 8765 编辑器插件路径
-
-        client = GodotHTTPClient()
-        if not await client.check_health():
-            await event_callback("compile_result", {
-                "status": "skipped",
-                "message": "Godot Editor 未启动，跳过编译闭环",
-            })
-            return
-
-        code_files = state.get("code_generated", {})
-        gd_files = {k: v for k, v in code_files.items() if k.endswith(".gd")}
-        if not gd_files:
-            return
-
-        await event_callback("phase_start", {"phase": "compiling", "message": "正在导入代码到 Godot..."})
-        import_result = await client.import_files(gd_files)
-        if import_result.get("status") == "error":
-            await event_callback("compile_result", {
-                "status": "error",
-                "message": f"导入失败: {import_result.get('error', '')}",
-            })
-            return
-
-        for round_num in range(max_rounds):
-            await event_callback("phase_start", {
-                "phase": "compiling",
-                "message": f"正在编译 (第{round_num + 1}轮)...",
-            })
-
-            compile_result = await client.compile_scripts()
-            errors = compile_result.get("errors", [])
-
-            if not errors:
+            if use_sandbox:
+                # 沙箱模式下不可退回 HTTP（会污染主线），直接跳过
                 await event_callback("compile_result", {
-                    "status": "success",
-                    "message": f"编译成功！共{len(gd_files)}个文件",
-                    "round": round_num + 1,
+                    "status": "skipped",
+                    "message": "沙箱模式需要 headless Godot（设置 godot.editor_path），HTTP 模式会修改主线，已跳过",
                 })
                 return
 
-            await event_callback("compile_result", {
-                "status": "error",
-                "message": f"编译发现{len(errors)}个错误",
-                "errors": errors[:10],
-                "round": round_num + 1,
-            })
-
-            await event_callback("phase_start", {
-                "phase": "debugging",
-                "message": f"正在自动修复编译错误 (第{round_num + 1}轮)...",
-            })
-
-            error_log = []
-            for err in errors:
-                if isinstance(err, dict):
-                    line = err.get("line", "")
-                    file = err.get("file", "")
-                    msg = err.get("message", "")
-                    error_log.append(f"{file}:{line}: error: {msg}")
-                else:
-                    error_log.append(str(err))
-
-            state["error_log"] = error_log
-            debug_result = await self._debugger_node(state)
-            state.update(debug_result)
-
-            updated_files = state.get("code_generated", {})
-            updated_gd = {k: v for k, v in updated_files.items() if k.endswith(".gd")}
-            if updated_gd != gd_files:
-                gd_files = updated_gd
-                await client.import_files(gd_files)
-
+        # auto 模式未配置引擎（非沙箱）/ 废弃的 http 模式：明确报错，
+        # 不再静默探测一个不存在的 8765 服务（原分支引用未定义变量，触之即崩）。
         await event_callback("compile_result", {
-            "status": "partial",
-            "message": f"经过{max_rounds}轮修复仍有编译错误，可能需要人工介入",
+            "status": "error",
+            "message": "未配置 Godot 引擎路径（设置 godot.editor_path 或环境变量 GODOT_EDITOR_PATH），无法编译",
         })
 
     async def _godot_compile_loop_headless(
@@ -679,6 +829,8 @@ class GameDevWorkflow:
         """
         import asyncio
 
+        # SceneIR 契约补齐：实体声明了脚本但任务漏排 → 先补生成再写盘/建场景
+        self._ensure_entity_scripts(state)
         code_files = state.get("code_generated", {})
         gd_files = {k: v for k, v in code_files.items() if k.endswith(".gd")}
         if not gd_files:
@@ -698,6 +850,7 @@ class GameDevWorkflow:
             return
 
         # 2) 场景描述 -> 合法 .tscn 落盘（绕开 8765 插件端的类型错配）
+        # 资源消费端：先 forge_assets，再把贴图绑进 .tscn（见 scene_asset_wiring）
         scene_desc = state.get("scene_description")
         if not scene_desc:
             scene_json_str = code_files.get("scenes/scene_description.json")
@@ -708,29 +861,73 @@ class GameDevWorkflow:
                     scene_desc = None
         if scene_desc and isinstance(scene_desc, dict):
             try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder
-                tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
+                from src.engine.godot.scene_asset_wiring import (
+                    build_production_tscn,
+                    ensure_texture_import,
+                    forge_scene_assets,
+                    resolve_scene_ir,
+                )
+
+                project_cfg = self._godot_project_config(state) or self.config
+                project_path = (project_cfg.get("godot") or {}).get("project_path", "") or ""
+                scene_ir_obj = resolve_scene_ir(state)
+                assets: Dict[str, Any] = {}
+                if scene_ir_obj is not None and project_path:
+                    assets = await asyncio.to_thread(
+                        forge_scene_assets, scene_ir_obj, project_path
+                    )
+                    if assets:
+                        state["scene_assets"] = assets
+
+                from src.agents.code_generator.godot_templates import template_file_path
+
+                ui_path = template_file_path("ui")
+                hud_script = (
+                    ui_path
+                    if ui_path and ui_path.removeprefix("res://") in code_files
+                    else None
+                )
+                tscn_text = build_production_tscn(
+                    scene_desc,
+                    scene_ir=scene_ir_obj,
+                    project_path=project_path,
+                    assets=assets,
+                    hud_script_path=hud_script,
+                    requirements=(state.get("project_context") or {}).get("requirements", ""),
+                )
+                if assets:
+                    editor_path = (project_cfg.get("godot") or {}).get("editor_path", "") or os.getenv(
+                        "GODOT_EDITOR_PATH", ""
+                    )
+                    await asyncio.to_thread(
+                        ensure_texture_import, project_path, editor_path
+                    )
                 name = scene_desc.get("scene_name", "GameScene")
+                # 固定写 scenes/main.tscn：project.godot 的 run/main_scene、
+                # 预览端 _need_build、基线检查与导出端点都只认这个路径
+                # （与 scene_to_godot.write_project 的约定一致）
                 # import_files 同步写盘，放入线程池避免阻塞事件循环
                 await asyncio.to_thread(
-                    editor.import_files, {f"scenes/{name}.tscn": tscn_text}
+                    editor.import_files, {"scenes/main.tscn": tscn_text}
                 )
                 state["scene_status"] = "success"
-                state["scene_path"] = f"res://scenes/{name}.tscn"
-                pid = self._resolve_preview_project_id(state)
+                state["scene_path"] = "res://scenes/main.tscn"
                 await event_callback("scene_complete", {
                     "scene_name": name,
                     "scene_path": state["scene_path"],
                     "object_count": len(scene_desc.get("game_objects", [])),
                     "compile_status": "headless",
-                    **({"project_id": pid} if pid else {}),
+                    "assets_bound": len(assets),
+                    **self._preview_meta(state),
                 })
             except Exception as e:
                 self.log_error("headless_scene_build_failed", {"error": str(e)})
 
         # 3) 校验闭环
         import os as _os
-        _proj = self.config.get("godot", {}).get("project_path", "") or _os.getcwd()
+        _proj = (self._godot_project_config(state) or self.config).get("godot", {}).get(
+            "project_path", ""
+        ) or _os.getcwd()
         res_paths = []
         for k in gd_files.keys():
             clean = k.removeprefix("res://").removeprefix("res:/")
@@ -778,7 +975,9 @@ class GameDevWorkflow:
                     error_log.append(str(err))
 
             state["error_log"] = error_log
-            debug_result = await self._debugger_node(state)
+            debug_result = await self.debugger.submit_feedback(
+                state, error_log, source="compile"
+            )
             state.update(debug_result)
 
             updated_files = state.get("code_generated", {})
@@ -814,8 +1013,9 @@ class GameDevWorkflow:
                 "runtime_smoke_skipped": True,
             }
 
+        runtime_config = self._godot_project_config(state) or self.config
         from src.engine.godot.runtime_smoke import GodotRuntimeSmoke
-        smoke = GodotRuntimeSmoke(self.config)
+        smoke = GodotRuntimeSmoke(runtime_config)
         for attempt in range(max_fix_attempts + 1):
             await event_callback("phase_start", {
                 "phase": "runtime_smoke",
@@ -866,12 +1066,14 @@ class GameDevWorkflow:
             state.setdefault("warnings", []).append(
                 f"运行时冒烟失败（第{attempt + 1}次），进入 debugger 修复"
             )
-            debug_result = await self._debugger_node(state)
+            debug_result = await self.debugger.submit_feedback(
+                state, error_log, source="runtime_smoke"
+            )
             state.update(debug_result)
             # 重新落盘 debugger 修改的脚本
             try:
                 from src.engine.godot import GodotEditor
-                editor = GodotEditor(self.config)
+                editor = GodotEditor(runtime_config)
                 updated_gd = {
                     k: v for k, v in state.get("code_generated", {}).items()
                     if k.endswith(".gd")
@@ -889,20 +1091,172 @@ class GameDevWorkflow:
             "runtime_smoke_attempts": max_fix_attempts + 1,
         }
 
+    # ── P1 playtest：输入回放 + 帧证据 ──────────────────────────────────
+
+    async def _playtest(self, state: GameDevState, event_callback) -> Optional[Dict[str, Any]]:
+        """P1 playtest：真正玩游戏——验证"能玩"而非仅"能启动"。
+
+        "能启动"不算验证——用声明式动作脚本驱动玩家操作（移动/跳跃/交互），
+        进程内抓帧，产出 report.json 证据并评分。产物按 paths 约定落在
+        ``<project>/.gameforge/<run_id>/playtest/``。
+
+        配置 ``playtest.enabled``（默认关）开启；失败时把 findings 喂给
+        code_generator 修复一轮并重放一次（有界反馈）。
+        """
+        pt_cfg = (self.config.get("playtest", {}) or {})
+        if not pt_cfg.get("enabled", False):
+            return None
+        pid = self._resolve_preview_project_id(state)
+        if not pid:
+            return None
+
+        from src.engine.godot.playtest import PlaytestRunner, build_default_action_plan
+
+        if event_callback is None:
+            async def event_callback(_event_type, _data=None):
+                pass
+
+        runtime_config = self._godot_project_config(state) or self.config
+        runner = PlaytestRunner(runtime_config)
+        actions = pt_cfg.get("actions") or build_default_action_plan()
+        run_id = paths.new_run_id()
+        state["playtest_run_id"] = run_id
+
+        # run 级元数据：本 run 的全部产物（playtest/视觉审查/评测）共用该 run_id
+        gdm = state.get("game_design_model")
+        await asyncio.to_thread(
+            paths.write_run_meta, pid, run_id,
+            meta={
+                "requirements": (state.get("project_context", {}) or {}).get("requirements", ""),
+                "genre": (gdm or {}).get("genre", "") if isinstance(gdm, dict) else "",
+                "scene_path": state.get("scene_path", ""),
+            },
+        )
+        # 冒烟结果同样落盘为产物，供产物级评测读取（eval 只读不重跑）
+        if state.get("runtime_smoke_result"):
+            await asyncio.to_thread(
+                paths.write_json,
+                paths.run_dir(pid, run_id) / "runtime_smoke.json",
+                state["runtime_smoke_result"],
+            )
+
+        scene_path = state.get("scene_path") or None
+        max_rounds = int(pt_cfg.get("max_fix_attempts", 1)) + 1
+        summary: Dict[str, Any] = {}
+        for attempt in range(1, max_rounds + 1):
+            await event_callback("phase_start", {
+                "phase": "playtest",
+                "message": f"Playtest 输入回放（第{attempt}次）...",
+            })
+            summary = await asyncio.to_thread(
+                runner.run, actions,
+                **{"project_id": pid, "run_id": run_id, "scene_path": scene_path},
+            )
+
+            # P1 视觉审查：帧证据交给多模态模型按失败模式清单打分；
+            # 高严重度问题把 playtest 判为未通过，进入下方有界修复
+            if summary.get("ok") and not summary.get("skipped"):
+                review = await self._visual_review(state, pid, run_id, summary)
+                if review:
+                    summary["visual_review"] = review
+                    if review.get("ok") is False:
+                        summary["ok"] = False
+                        for issue in review.get("issues", []):
+                            if str(issue.get("severity", "")).lower() == "high":
+                                summary.setdefault("findings", []).append(
+                                    f"视觉审查[{issue.get('area', '?')}]: {issue.get('description', '')}"
+                                )
+
+            await event_callback("playtest_result", {
+                "ok": summary.get("ok"),
+                "skipped": summary.get("skipped", False),
+                "checks": summary.get("checks", {}),
+                "findings": summary.get("findings", [])[:5],
+                "run_id": run_id,
+                "attempt": attempt,
+            })
+            if summary.get("ok") or summary.get("skipped") or attempt >= max_rounds:
+                break
+
+            # 有界修复：findings → code_generator 修复 → 重放
+            findings = summary.get("findings") or []
+            if not findings:
+                break
+            state.setdefault("warnings", []).append(
+                f"playtest 未通过（第{attempt}次），进入 debugger 修复"
+            )
+            state["error_log"] = [f"playtest: {f}" for f in findings[:5]]
+            fix_result = await self.debugger.submit_feedback(
+                state, state["error_log"], source="playtest"
+            )
+            state.update(fix_result)
+            # 重新落盘修复后的脚本（与 runtime smoke 修复路径一致）
+            try:
+                from src.engine.godot import GodotEditor
+                editor = GodotEditor(runtime_config)
+                updated_gd = {
+                    k: v for k, v in state.get("code_generated", {}).items()
+                    if k.endswith(".gd")
+                }
+                if updated_gd:
+                    await asyncio.to_thread(editor.import_files, updated_gd)
+            except Exception as e:  # noqa: BLE001
+                self.log_error("playtest_reimport_failed", {"error": str(e)})
+
+        # P0-4 产物级评测：聚合本 run 的全部证据 → eval/summary.json
+        try:
+            from src.eval.artifacts import evaluate_run
+
+            summary["eval"] = await asyncio.to_thread(evaluate_run, pid, run_id)
+        except Exception as e:  # noqa: BLE001
+            self.log_error("eval_run_failed", {"error": str(e)})
+
+        return summary
+
+    async def _visual_review(
+        self, state: GameDevState, pid: str, run_id: str, playtest_summary: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """P1 视觉审查：把 playtest 帧交给多模态模型按清单打分。
+
+        未启用/无 key/模型异常时返回 None 或 skipped 结果，不阻塞主流程。
+        """
+        from src.engine.godot.visual_review import VisualReviewer
+
+        reviewer = VisualReviewer(self.config)
+        if not reviewer.enabled:
+            return None
+        frames_dir = paths.playtest_frames_dir(pid, run_id)
+        frame_names = playtest_summary.get("frames") or []
+        if not frames_dir.is_dir() or not frame_names:
+            return None
+        requirements = (state.get("project_context", {}) or {}).get("requirements", "")
+        return await reviewer.review(
+            frames_dir, frame_names,
+            project_id=pid, run_id=run_id,
+            context=f"需求：{requirements}",
+        )
+
     async def _try_godot_pipeline(self, state: GameDevState, event_callback) -> None:
         """Godot 一键构建：导入代码 → 编译 → 构建场景
 
-        路由逻辑同 :meth:`_godot_compile_loop`：
+        路由逻辑（M6-03/04：8765 HTTP 编辑器插件通路已移除）：
 
         - ``auto`` / ``headless`` 且配置了 Godot 引擎路径 → 走 headless
           （无需打开编辑器 GUI，直接调用 Godot 引擎二进制落盘 .gd/.tscn 并校验）
-        - 否则退回 8765 HTTP 编辑器插件
+        - 否则跳过并给出明确原因（不再探测 8765 服务）
         """
+        sandbox_cfg = self._sandbox_project_config(state)
+        use_sandbox = sandbox_cfg is not None
+        project_cfg = self._godot_project_config(state) or self.config
+
         # —— 一键构建模式路由 ——
+        # auto    : 配置了 Godot 引擎路径则走 headless，否则跳过
+        # headless: 始终走 headless（未配置引擎路径则跳过）
+        # http    : 已废弃（8765 编辑器插件通路已移除），按未配置引擎处理
         compile_mode = self.config.get("godot", {}).get("compile_mode", "auto")
         if compile_mode in ("auto", "headless"):
             from src.engine.godot import GodotEditor
-            editor = GodotEditor(self.config)
+            editor = GodotEditor(project_cfg)
             valid, _editor_msg = editor.validate()
             if valid:
                 await self._try_godot_pipeline_headless(state, event_callback, editor)
@@ -911,88 +1265,25 @@ class GameDevWorkflow:
                 await event_callback("scene_skipped", {
                     "reason": "godot_unavailable",
                     "message": "未配置 Godot 引擎路径（设置 godot.editor_path 或环境变量 GODOT_EDITOR_PATH），无法使用 headless 构建",
+                    **self._preview_meta(state),
+                })
+                return
+            if use_sandbox:
+                # 沙箱模式下不可退回 HTTP（会污染主线），直接跳过
+                await event_callback("scene_skipped", {
+                    "reason": "sandbox_headless_unavailable",
+                    "message": "沙箱模式需要 headless Godot（设置 godot.editor_path），HTTP 模式会修改主线，已跳过",
+                    **self._preview_meta(state),
                 })
                 return
 
-        from src.engine.godot.godot_http_client import GodotHTTPClient
-
-        client = GodotHTTPClient()
-        if not await client.check_health():
-            await event_callback("scene_skipped", {
-                "reason": "godot_http_unavailable",
-                "message": "Godot Editor HTTP Server 未运行，跳过自动构建",
-            })
-            return
-
-        code_files = state.get("code_generated", {})
-        gd_files = {k: v for k, v in code_files.items() if k.endswith(".gd")}
-        if not gd_files:
-            return
-
-        # 第一步：导入所有代码文件
-        await event_callback("phase_start", {"phase": "compiling", "message": "正在导入代码到 Godot..."})
-        import_result = await client.import_files(gd_files)
-        if import_result.get("status") == "error":
-            await event_callback("compile_result", {
-                "status": "error",
-                "message": f"导入失败: {import_result.get('error', '')}",
-            })
-            return
-
-        # 第二步：编译
-        await event_callback("phase_start", {"phase": "compiling", "message": "正在编译..."})
-        compile_result = await client.compile_scripts()
-        errors = compile_result.get("errors", [])
-
-        if errors:
-            await event_callback("compile_result", {
-                "status": "error",
-                "message": f"编译发现 {len(errors)} 个错误",
-                "errors": errors[:10],
-            })
-
-        # 第三步：构建场景
-        scene_desc = state.get("scene_description")
-        if not scene_desc:
-            scene_json_str = code_files.get("scenes/scene_description.json")
-            if scene_json_str:
-                try:
-                    scene_desc = json.loads(scene_json_str)
-                except Exception:
-                    pass
-
-        if scene_desc:
-            # 由 Python 侧构建合法 .tscn 文本（绕开插件端类型错配）
-            tscn_text = None
-            try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder
-                tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
-            except Exception:
-                tscn_text = None  # 失败时回退到插件端构建
-            await event_callback("scene_start", {"message": "正在构建 Godot 场景..."})
-            scene_result = await client.send_scene(scene_desc, tscn_text=tscn_text)
-            if scene_result.get("status") == "success":
-                state["scene_status"] = "success"
-                state["scene_path"] = scene_result.get("scene_path", "")
-                pid = self._resolve_preview_project_id(state)
-                await event_callback("scene_complete", {
-                    "scene_name": scene_desc.get("scene_name", "GameScene"),
-                    "scene_path": scene_result.get("scene_path", ""),
-                    "object_count": len(scene_desc.get("game_objects", [])),
-                    "compile_status": "success" if not errors else "with_errors",
-                    **({"project_id": pid} if pid else {}),
-                })
-            else:
-                state["scene_status"] = "error"
-                await event_callback("scene_error", {
-                    "message": scene_result.get("error", "场景构建失败"),
-                })
-
-        if not errors:
-            await event_callback("compile_result", {
-                "status": "success",
-                "message": f"编译成功！共 {len(gd_files)} 个文件",
-            })
+        # auto 模式未配置引擎（非沙箱）/ 废弃的 http 模式：明确跳过，
+        # 不再探测一个不存在的 8765 服务。
+        await event_callback("scene_skipped", {
+            "reason": "godot_unavailable",
+            "message": "未配置 Godot 引擎路径（设置 godot.editor_path 或环境变量 GODOT_EDITOR_PATH），无法构建",
+            **self._preview_meta(state),
+        })
 
     async def _try_godot_pipeline_headless(
         self, state: GameDevState, event_callback, editor
@@ -1004,11 +1295,12 @@ class GameDevWorkflow:
         """
         import asyncio
 
+        # SceneIR 契约补齐：实体声明了脚本但任务漏排 → 先补生成再写盘/建场景
+        self._ensure_entity_scripts(state)
         code_files = state.get("code_generated", {})
         gd_files = {k: v for k, v in code_files.items() if k.endswith(".gd")}
         if not gd_files:
             return
-
         # 1) 写入 GDScript 到项目磁盘
         await event_callback("phase_start", {
             "phase": "compiling",
@@ -1024,6 +1316,7 @@ class GameDevWorkflow:
             return
 
         # 2) 场景描述 -> 合法 .tscn 落盘（绕开 8765 插件端的类型错配）
+        # 资源消费端：先 forge_assets，再把贴图绑进 .tscn（见 scene_asset_wiring）
         scene_desc = state.get("scene_description")
         if not scene_desc:
             scene_json_str = code_files.get("scenes/scene_description.json")
@@ -1034,29 +1327,73 @@ class GameDevWorkflow:
                     scene_desc = None
         if scene_desc and isinstance(scene_desc, dict):
             try:
-                from src.engine.godot.scene_builder import GodotSceneBuilder
-                tscn_text = GodotSceneBuilder(godot_version=4).build_tscn(scene_desc)
+                from src.engine.godot.scene_asset_wiring import (
+                    build_production_tscn,
+                    ensure_texture_import,
+                    forge_scene_assets,
+                    resolve_scene_ir,
+                )
+
+                project_cfg = self._godot_project_config(state) or self.config
+                project_path = (project_cfg.get("godot") or {}).get("project_path", "") or ""
+                scene_ir_obj = resolve_scene_ir(state)
+                assets: Dict[str, Any] = {}
+                if scene_ir_obj is not None and project_path:
+                    assets = await asyncio.to_thread(
+                        forge_scene_assets, scene_ir_obj, project_path
+                    )
+                    if assets:
+                        state["scene_assets"] = assets
+
+                from src.agents.code_generator.godot_templates import template_file_path
+
+                ui_path = template_file_path("ui")
+                hud_script = (
+                    ui_path
+                    if ui_path and ui_path.removeprefix("res://") in code_files
+                    else None
+                )
+                tscn_text = build_production_tscn(
+                    scene_desc,
+                    scene_ir=scene_ir_obj,
+                    project_path=project_path,
+                    assets=assets,
+                    hud_script_path=hud_script,
+                    requirements=(state.get("project_context") or {}).get("requirements", ""),
+                )
+                if assets:
+                    editor_path = (project_cfg.get("godot") or {}).get("editor_path", "") or os.getenv(
+                        "GODOT_EDITOR_PATH", ""
+                    )
+                    await asyncio.to_thread(
+                        ensure_texture_import, project_path, editor_path
+                    )
                 name = scene_desc.get("scene_name", "GameScene")
+                # 固定写 scenes/main.tscn：project.godot 的 run/main_scene、
+                # 预览端 _need_build、基线检查与导出端点都只认这个路径
+                # （与 scene_to_godot.write_project 的约定一致）
                 # import_files 同步写盘，放入线程池避免阻塞事件循环
                 await asyncio.to_thread(
-                    editor.import_files, {f"scenes/{name}.tscn": tscn_text}
+                    editor.import_files, {"scenes/main.tscn": tscn_text}
                 )
                 state["scene_status"] = "success"
-                state["scene_path"] = f"res://scenes/{name}.tscn"
-                pid = self._resolve_preview_project_id(state)
+                state["scene_path"] = "res://scenes/main.tscn"
                 await event_callback("scene_complete", {
                     "scene_name": name,
                     "scene_path": state["scene_path"],
                     "object_count": len(scene_desc.get("game_objects", [])),
                     "compile_status": "headless",
-                    **({"project_id": pid} if pid else {}),
+                    "assets_bound": len(assets),
+                    **self._preview_meta(state),
                 })
             except Exception as e:
                 self.log_error("headless_scene_build_failed", {"error": str(e)})
 
         # 3) headless 一次性校验（不做自动修复闭环）
         import os as _os2
-        _proj2 = self.config.get("godot", {}).get("project_path", "") or _os2.getcwd()
+        _proj2 = (self._godot_project_config(state) or self.config).get("godot", {}).get(
+            "project_path", ""
+        ) or _os2.getcwd()
         res_paths = []
         for k in gd_files.keys():
             clean = k.removeprefix("res://").removeprefix("res:/")
@@ -1102,6 +1439,22 @@ class GameDevWorkflow:
                     generated_classes.add(m.group(1))
 
         from src.core.tools import is_godot_builtin
+
+        def _registry_path_generated(comp_type: str) -> bool:
+            """组件类名经注册表解析出的路径是否已生成。
+
+            现行模板产物（scripts/player/player_controller.gd 等）不带 class_name，
+            类名匹配永远 miss；按注册表路径匹配才能保留真实存在的脚本引用
+            （2026-09-28：PlayerController 因此前被误清，场景零挂载）。
+            """
+            try:
+                from src.agents.code_generator.godot_templates import resolve_script_path
+
+                path = resolve_script_path(comp_type)
+            except Exception:  # noqa: BLE001
+                return False
+            return bool(path) and path.removeprefix("res://") in code_generated
+
         removed_scripts = []
 
         def _clean_components(components):
@@ -1110,7 +1463,11 @@ class GameDevWorkflow:
                 comp_type = comp.get("type", "")
                 if not comp_type:
                     cleaned.append(comp)
-                elif is_godot_builtin(comp_type) or comp_type in generated_classes:
+                elif (
+                    is_godot_builtin(comp_type)
+                    or comp_type in generated_classes
+                    or _registry_path_generated(comp_type)
+                ):
                     cleaned.append(comp)
                 else:
                     removed_scripts.append(comp_type)
@@ -1128,6 +1485,47 @@ class GameDevWorkflow:
             state.setdefault("warnings", []).append(
                 f"场景描述中引用了未生成的脚本（已移除）: {', '.join(set(removed_scripts))}"
             )
+
+    def _ensure_entity_scripts(self, state: GameDevState) -> None:
+        """SceneIR 声明了实体脚本但 code_generated 缺文件时，按注册表模板补齐。
+
+        场景挂载（scene_builder._resolve_script）按实体 script 类名解析路径并
+        挂载；文件不存在会被 sanitizer 清掉 → 场景零挂载 → 游戏是静态布景
+        （2026-09-28 实测 gf_mul1hx2ek7g：main.tscn 零脚本挂载）。Planner 漏排
+        coin/enemy 等脚本任务时（实测发生过），这里按 SceneIR 契约确定性补齐，
+        保证"场景声明的脚本一定存在、一定挂得上"。
+        """
+        scene_ir = state.get("scene_ir") or {}
+        entities = scene_ir.get("entities") or []
+        if not entities:
+            return
+        code_generated = state.setdefault("code_generated", {})
+        try:
+            from src.agents.code_generator.godot_templates import (
+                build_artifact,
+                resolve_script_kind,
+            )
+        except Exception:  # noqa: BLE001
+            return
+        gdm = state.get("game_design_model") or {}
+        for ent in entities:
+            script_class = ent.get("script")
+            if not script_class:
+                continue
+            kind = resolve_script_kind(str(script_class))
+            if not kind:
+                continue
+            artifact = build_artifact(
+                kind, gdm, {"id": f"entity_{ent.get('name', kind)}"}, "godot"
+            )
+            if not artifact:
+                continue
+            rel = artifact["file_path"].removeprefix("res://")
+            if rel not in code_generated:
+                code_generated[rel] = artifact["content"]
+                state.setdefault("warnings", []).append(
+                    f"实体脚本补齐（{ent.get('name', '?')} → {rel}）"
+                )
 
     def _add_project_artifacts(self, state: GameDevState) -> None:
         """生成 Godot 项目产物"""
@@ -1179,7 +1577,6 @@ class GameDevWorkflow:
         return {
             "task_plan": [],
             "current_task_id": None,
-            "ready_task_ids": None,
             "genre_match": None,
             "code_generated": {},
             "code_artifacts": [],
@@ -1191,34 +1588,29 @@ class GameDevWorkflow:
             "is_complete": False,
             "requires_human_input": False,
             "project_context": input_state.get("project_context", {}),
+            "sandbox": input_state.get("sandbox"),
             "error_log": [],
             "scene_description": None,
             "scene_status": "pending",
+            "scene_path": None,
             "scene_error": None,
+            "asset_plan": None,
+            "review_result": None,
+            "final_review_result": None,
             "game_design_model": None,
             "file_metadata": {},
             "validation_result": None,
             "warnings": [],
-            # 多智能体改造：反思回环 + 消息总线初始值
-            "reflection_result": None,
-            "reflection_count": 0,
             "message_bus": [],
         }
 
-    async def _post_process(self, state: GameDevState, scene_task, event_callback=None):
-        """后处理：等待场景、校验、生成产物、保存记忆"""
-        # 等待场景生成完成
-        try:
-            await asyncio.wait_for(scene_task, timeout=60)
-        except asyncio.TimeoutError:
-            state["scene_status"] = "error"
-            state["scene_error"] = "Scene generation timed out"
-            state.setdefault("warnings", []).append("场景生成超时")
-        except Exception as e:
-            state["scene_status"] = "error"
-            state["scene_error"] = str(e)
-            state.setdefault("warnings", []).append(f"场景生成失败: {e}")
+    async def _post_process(self, state: GameDevState, event_callback=None):
+        """后处理：校验、生成产物、保存记忆
 
+        M2-06：scene 任务已归队图内分发，不存在"图外并行场景任务"，
+        原先用于收口的 scene_task 参数（唯一值恒为 None，分支永不可达）
+        一并删除。
+        """
         self._sanitize_scene_scripts(state)
 
         # 统一验证
@@ -1238,6 +1630,8 @@ class GameDevWorkflow:
             logger.warning("code_validation_failed", error=str(e))
 
         self._add_project_artifacts(state)
+        # Sandbox：后处理生成的产物也同步到任务工作区
+        self._sandbox_sync_code_generated(state, state)
 
         # 评测系统
         try:
@@ -1252,7 +1646,9 @@ class GameDevWorkflow:
 
             # Godot 兼容性评分
             try:
-                from src.utils.godot_compatibility_validator import validate_godot_compatibility
+                from src.utils.godot_compatibility_validator import (
+                    validate_godot_compatibility,
+                )
                 compat = validate_godot_compatibility(state.get("code_generated", {}))
                 compat_score = 100.0 if not compat.has_errors else max(0, 100 - len(compat.errors) * 10)
                 eval_report.add_metric(
@@ -1303,6 +1699,8 @@ class GameDevWorkflow:
             return None
 
         RecipeStore.apply_recipe(state, recipe)
+        # Sandbox：配方命中后，将复用代码同步到任务工作区
+        self._sandbox_sync_code_generated(state, state)
 
         async def _noop(event_type, data):
             pass
@@ -1319,9 +1717,18 @@ class GameDevWorkflow:
         _start = _time.time()
         set_active_workflows(1)
         try:
-            scene_task = asyncio.create_task(asyncio.sleep(0))
-            await self._post_process(state, scene_task, cb)
-            if state.get("scene_status") in (None, "pending", "skipped"):
+            # M2-06：配方路径没有图任务，场景字段来自配方本身
+            await self._post_process(state, cb)
+            # Scene IR 落盘：配方命中时不跑场景生成，IR 必须随配方复用并补写磁盘，
+            # 否则预览端点读不到 IR 而回退到通用 platformer 主题（品类错配），
+            # eval 的 project_completeness 也拿不到 has_scene_ir。
+            # 历史配方没有 scene_ir 字段时 _persist_scene_ir 收到 None 直接跳过。
+            scene_ir = state.get("scene_ir")
+            if scene_ir:
+                await asyncio.to_thread(self._persist_scene_ir, state, scene_ir)
+            if not self._project_materialized(state) or state.get("scene_status") in (
+                None, "pending", "skipped",
+            ):
                 await self._try_godot_pipeline(state, cb)
         except Exception as e:
             record_workflow_run(False, _time.time() - _start)
@@ -1357,227 +1764,26 @@ class GameDevWorkflow:
         except Exception as e:
             self.logger.warning("recipe_bake_failed", error=str(e))
 
-    # ========== 运行入口 ==========
+    async def _run_verification_chain(
+        self,
+        state: GameDevState,
+        event_callback,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """跑完整验证闭环：安全闸门 → 运行时冒烟 → 配方沉淀 → playtest → 稳定性指标。
 
-    async def run(self, input_state: Dict[str, Any]) -> Dict[str, Any]:
-        """运行工作流（批处理模式）"""
-        from src.utils.metrics import (
-            record_workflow_run, record_task_completed, record_file_generated,
-            record_fix_attempt, set_active_workflows,
-        )
+        ``run()``（批处理）与 ``run_with_streaming()``（SSE）共用同一实现。
+        此前这段逻辑只写在流式入口里，批处理/同步接口在
+        ``_try_godot_pipeline`` 之后就返回了——gd-guard 闸门、运行时冒烟、
+        playtest 全不跑，等于 batch 调用方拿到的是未经任何验证的产物。
 
-        state = self._make_initial_state(input_state)
-        _start = _time.time()
-        set_active_workflows(1)
-
-        # P1 语义级复用：命中已验证配方 → 快速路径直接返回
-        recipe_state = await self._run_recipe(state, None)
-        if recipe_state is not None:
-            return recipe_state
-
-        # 加载项目记忆
-        project_name = state.get("project_context", {}).get("project_name", "default")
-        self.memory.project_memory.load(project_name)
-
-        # 场景生成与主图并行
-        async def _noop_callback(event_type, data):
-            pass
-
-        scene_task = asyncio.create_task(
-            self._run_scene_generation(state, _noop_callback)
-        )
-
-        max_iterations = self.config.get("agents", {}).get("orchestrator", {}).get("max_iterations", 10)
-        recursion_limit = max(max_iterations * 12, 100)
-        _success = True
-
-        try:
-            result = await self.graph.ainvoke(state, config={"recursion_limit": recursion_limit})
-            # 场景生成任务在 LangGraph 之外并行运行，写入的是 ainvoke 前的初始 dict，
-            # 而 ainvoke 返回的是通道快照；把场景字段同步回来（与 run_with_streaming 一致），
-            # 否则批处理模式下 scene_description/scene_status 丢失、场景被重复构建。
-            for _key in (
-                "scene_status", "scene_description", "scene_path",
-                "scene_error", "scene_compile_errors",
-            ):
-                if _key in state:
-                    result[_key] = state[_key]
-            state = result
-
-            for task in state.get("task_plan", []):
-                if task.get("status") == TaskStatus.COMPLETED.value:
-                    record_task_completed(task.get("type", "unknown"))
-
-            for file_path in state.get("code_generated", {}).keys():
-                ext = file_path.rsplit(".", 1)[-1] if "." in file_path else "unknown"
-                record_file_generated(ext)
-
-            for fix in state.get("fix_history", []):
-                record_fix_attempt(fix.get("success", False))
-
-        except Exception:
-            _success = False
-            # 主图已失败，取消仍在后台运行的场景生成任务，避免任务泄漏
-            scene_task.cancel()
-            raise
-        finally:
-            record_workflow_run(_success, _time.time() - _start)
-            set_active_workflows(0)
-
-        await self._post_process(state, scene_task)
-
-        # Godot 一键构建 pipeline
-        if state.get("scene_status") in (None, "pending", "skipped"):
-            await self._try_godot_pipeline(state, lambda *a, **kw: asyncio.sleep(0))
-
-        return state
-
-    async def run_with_streaming(
-        self, input_state: Dict[str, Any], event_callback
-    ) -> Dict[str, Any]:
-        """运行工作流（流式模式）"""
-        from src.utils.metrics import (
-            record_workflow_run, record_task_completed, record_file_generated,
-            record_fix_attempt, set_active_workflows,
-        )
-
-        state = self._make_initial_state(input_state)
-        _start = _time.time()
-        _success = True
-        set_active_workflows(1)
-
-        # P1 语义级复用：命中已验证配方 → 快速路径直接返回
-        recipe_state = await self._run_recipe(state, event_callback)
-        if recipe_state is not None:
-            return recipe_state
-
-        project_name = state.get("project_context", {}).get("project_name", "default")
-        self.memory.project_memory.load(project_name)
-
-        scene_task = asyncio.create_task(
-            self._run_scene_generation(state, event_callback)
-        )
-
-        max_iterations = self.config.get("agents", {}).get("orchestrator", {}).get("max_iterations", 10)
-        recursion_limit = max(max_iterations * 12, 100)
-
-        try:
-            await event_callback("phase_start", {
-                "phase": "iterating",
-                "message": "正在执行工作流...",
-            })
-
-            final_state = None
-            async for event in self.graph.astream_events(state, version="v2", config={"recursion_limit": recursion_limit}):
-                kind = event.get("event", "")
-                node_name = event.get("name", "")
-
-                if kind == "on_chain_end" and node_name == "LangGraph":
-                    output = event.get("data", {}).get("output", {})
-                    if output and isinstance(output, dict):
-                        final_state = output
-                    continue
-
-                if kind == "on_chain_start" and node_name not in ("__start__", "__end__", "LangGraph"):
-                    await event_callback("phase_start", {
-                        "phase": node_name,
-                        "message": f"正在执行: {node_name}...",
-                    })
-                elif kind == "on_chain_end" and node_name not in ("__start__", "__end__", "LangGraph", "_route_next"):
-                    output = event.get("data", {}).get("output", {})
-                    if output and isinstance(output, dict):
-                        # P1-3 契约：补发前端 handler 期待但后端从未发的事件
-                        gdm = output.get("game_design_model")
-                        if gdm and isinstance(gdm, dict) and node_name == "game_designer":
-                            await event_callback("game_design", {
-                                "game_title": gdm.get("game_title") or gdm.get("title") or "",
-                                "genre": gdm.get("genre", ""),
-                                "camera_mode": gdm.get("camera_mode") or gdm.get("camera", {}).get("type", ""),
-                                "objectives": gdm.get("objectives", []),
-                                "mechanics": gdm.get("mechanics", []),
-                            })
-                        new_plan = output.get("task_plan")
-                        if new_plan and node_name == "planner":
-                            await event_callback("task_plan", {
-                                "tasks": new_plan,
-                                "message": f"任务计划生成完成，共 {len(new_plan)} 项",
-                            })
-                        # 品类智能匹配结果：SSE 推给前端展示（基款/难度）
-                        genre_match = output.get("genre_match")
-                        if genre_match and node_name == "planner":
-                            await event_callback("genre", {
-                                "genre": genre_match.get("genre") or "",
-                                "representative": genre_match.get("representative") or "",
-                                "difficulty": genre_match.get("difficulty") or "medium",
-                                "message": f"品类匹配: {genre_match.get('genre') or '通用'} · 难度 {genre_match.get('difficulty') or 'medium'}",
-                            })
-
-                        new_code = output.get("code_generated", {})
-                        if new_code:
-                            for file_path, content in new_code.items():
-                                await event_callback("code_file", {
-                                    "file_path": file_path,
-                                    "content": content,
-                                })
-
-                        review = output.get("review_result")
-                        if review:
-                            await event_callback("review_result", review)
-
-            if final_state is not None:
-                # 场景生成任务在 LangGraph 之外并行运行，其写入的字段不在 final_state 中。
-                # 注意 final_state 含初始值（scene_status="pending"/scene_description=None），
-                # 故不能以 "键不存在" 作为合并条件，否则 scene_description 永远合并不进来，
-                # 末尾 _try_godot_pipeline 拿不到 scene_description，无法构建 .tscn。
-                # 图内节点不写 scene_* 字段，这里用场景任务的写入值覆盖是安全的。
-                for _key in (
-                    "scene_status", "scene_description", "scene_path",
-                    "scene_error", "scene_compile_errors",
-                ):
-                    if _key in state:
-                        final_state[_key] = state[_key]
-                state = final_state
-
-        except Exception as e:
-            _success = False
-            await event_callback("error", {"message": f"生成过程出错: {str(e)}"})
-
-        for task in state.get("task_plan", []):
-            if task.get("status") == TaskStatus.COMPLETED.value:
-                record_task_completed(task.get("type", "unknown"))
-        for file_path in state.get("code_generated", {}).keys():
-            ext = file_path.rsplit(".", 1)[-1] if "." in file_path else "unknown"
-            record_file_generated(ext)
-        for fix in state.get("fix_history", []):
-            record_fix_attempt(fix.get("success", False))
-        record_workflow_run(_success, _time.time() - _start)
-        set_active_workflows(0)
-
-        await self._post_process(state, scene_task, event_callback)
-
-        # Godot 一键构建 pipeline
-        if state.get("scene_status") in (None, "pending", "skipped"):
-            await self._try_godot_pipeline(state, event_callback)
-
+        Returns:
+            (blocked, smoke_summary)：blocked=True 表示 gd-guard 拦截
+            （调用方应提前收尾，且不要合并回主线）；smoke_summary 供
+            调用方拼装 complete 事件。
+        """
         # 安全闸门：gd-guard 扫描生成脚本（危险 API 一票否决，Rust 二进制缺失则跳过）
-        try:
-            from src.engine.godot.gd_guard import scan_project
-
-            project_hint = self._resolve_preview_project_id(state)
-            if project_hint:
-                scan_dir = os.path.join("projects", project_hint)
-                if os.path.isdir(scan_dir):
-                    guard = scan_project(scan_dir)
-                    if guard["available"] and guard["verdict"] == "block":
-                        findings = guard["findings"][:5]
-                        state["warnings"] = list(state.get("warnings", [])) + [
-                            f"gd-guard 拦截: {f.get('file','')}:{f.get('line','')} {f.get('detail','')}" for f in findings
-                        ]
-                        await event_callback("scene_error", {"message": "gd-guard 安全闸门拦截了危险脚本，已阻止运行/出包"})
-                        state["runnable"] = False
-                        return state
-        except Exception:  # noqa: BLE001
-            pass  # 闸门缺失/异常不阻塞主流程(失败开放)
+        if await self._gd_guard_scan(state, event_callback):
+            return True, {}
 
         # P0-2 运行时冒烟测试（"可运行"闭环）
         smoke_summary = await self._runtime_smoke_test(state, event_callback)
@@ -1587,6 +1793,11 @@ class GameDevWorkflow:
         # （save_recipe 同步写完整代码 JSON，放入线程池避免阻塞事件循环）
         if state.get("runnable") is True:
             await asyncio.to_thread(self._bake_if_verified, state)
+
+        # P1 playtest：真正玩游戏（输入回放 + 帧证据）——编译通过 ≠ 可玩
+        playtest_summary = await self._playtest(state, event_callback)
+        if playtest_summary:
+            state["playtest"] = playtest_summary
 
         # P2 稳定性指标：本次生成的修改次数（按品类/难度，量化多智能体协作的首过率）
         try:
@@ -1601,24 +1812,315 @@ class GameDevWorkflow:
         except Exception:  # noqa: BLE001
             pass
 
-        pid = self._resolve_preview_project_id(state)
-        await event_callback("complete", {
-            "phase": "complete",
-            "message": "代码生成完成！",
-            "files": state.get("code_generated", {}),
-            "task_count": len(state.get("task_plan", [])),
-            "fix_count": len(state.get("fix_history", [])),
-            "scene_status": state.get("scene_status", "pending"),
-            "scene_path": state.get("scene_path", ""),
-            "runnable": state.get("runnable"),
-            "runtime_smoke_errors": smoke_summary.get("runtime_smoke_errors", [])[:5],
-            "runtime_smoke_skipped": smoke_summary.get("runtime_smoke_skipped", False),
-            "warnings": state.get("warnings", []),
-            **({"project_id": pid} if pid else {}),
-        })
+        return False, smoke_summary
 
-        return state
+    # ========== 阶段表化两入口合一（M1-01/M1-04） ==========
 
+    #: 阶段表：run()（批处理）与 run_with_streaming()（SSE）共用的唯一流程定义。
+    #: 顺序即流程；每项是 (阶段名, 处理器方法名)，处理器签名 ``async (ctx)``。
+    #: 新增阶段只改这张表，两个入口自动同步——杜绝"改一处漏一处"的入口漂移
+    #: （历史上批处理入口就漏掉过整条验证闭环）。
+    PIPELINE_PHASES = (
+        ("setup", "_phase_setup"),      # 初始 state / 沙箱任务工作区
+        ("recipe", "_phase_recipe"),    # 配方快速路径（命中即收尾）
+        ("memory", "_phase_memory"),    # 加载项目记忆
+        ("graph", "_phase_graph"),      # 主图执行（ainvoke / astream_events）
+        ("metrics", "_phase_metrics"),  # 任务/文件/修复计数
+        ("post", "_phase_post"),        # 后处理（校验/产物/eval/记忆）
+        ("godot", "_phase_godot"),      # Godot 一键构建（scene_status 满足条件时）
+        ("verify", "_phase_verify"),    # 验证闭环（gd-guard/冒烟/配方/playtest）
+        ("finalize", "_phase_finalize"),  # complete 事件 + 沙箱合并
+    )
+
+    async def _execute(
+        self,
+        input_state: Dict[str, Any],
+        event_callback=None,
+        stream: bool = False,
+    ) -> Dict[str, Any]:
+        """两入口合一的阶段驱动（run / run_with_streaming 的唯一实现）。
+
+        入口差异只剩声明处那一处：``event_callback`` 有无 + ``stream`` 开关
+        （流式模式下图异常发 error 事件后继续收尾；批处理模式直接外抛）。
+        """
+        from src.utils.metrics import record_workflow_run, set_active_workflows
+
+        ctx = _PipelineContext(
+            state=self._make_initial_state(input_state),
+            event_callback=event_callback,
+            stream=stream,
+            start=_time.time(),
+        )
+        set_active_workflows(1)
+        try:
+            for _phase_name, handler_name in self.PIPELINE_PHASES:
+                if ctx.stop:
+                    break
+                await getattr(self, handler_name)(ctx)
+        finally:
+            # 所有出口（含配方快速路径）都归零 gauge——历史上 run() 在
+            # 配方命中时直接 return，active_workflows 永远停在 1。
+            # 配方路径的 run 指标由 _run_recipe 自记，这里不重复计数。
+            if not ctx.metrics_recorded:
+                record_workflow_run(ctx.success, _time.time() - ctx.start)
+            set_active_workflows(0)
+        return ctx.state
+
+    # ── 阶段处理器 ──
+
+    async def _phase_setup(self, ctx: "_PipelineContext") -> None:
+        """建沙箱任务工作区（失败只告警，不阻断主流程）。"""
+        if not self.sandbox_enabled:
+            return
+        try:
+            project_id = self._resolve_preview_project_id(ctx.state) or "default"
+            ctx.sandbox_task = self.sandbox.create(project_id, role="director")
+            ctx.state.setdefault("sandbox", {})["task"] = ctx.sandbox_task
+            self._sandbox_cleanup_if_needed(project_id)
+        except Exception as e:
+            self.logger.warning("sandbox_create_failed", error=str(e))
+
+    async def _phase_recipe(self, ctx: "_PipelineContext") -> None:
+        """配方快速路径：命中则收尾（指标由 _run_recipe 自记）。"""
+        recipe_state = await self._run_recipe(
+            ctx.state, ctx.event_callback if ctx.stream else None
+        )
+        if recipe_state is None:
+            return
+        ctx.state = recipe_state
+        ctx.metrics_recorded = True
+        ctx.stop = True
+        self._merge_sandbox(ctx)
+
+    async def _phase_memory(self, ctx: "_PipelineContext") -> None:
+        project_name = ctx.state.get("project_context", {}).get("project_name", "default")
+        self.memory.project_memory.load(project_name)
+
+    async def _phase_graph(self, ctx: "_PipelineContext") -> None:
+        """主图执行：批处理走 ainvoke，流式走 astream_events + 节点事件映射。
+
+        异常语义（两入口唯一的行为分歧，刻意保留）：
+        - 流式：发 error 事件、回滚沙箱，然后继续走完后置阶段收尾；
+        - 批处理：回滚沙箱后原样外抛（调用方依赖异常感知失败）。
+        """
+        max_iterations = self.config.get("agents", {}).get("orchestrator", {}).get("max_iterations", 10)
+        recursion_limit = max(max_iterations * 12, 100)
+        try:
+            if ctx.stream:
+                await ctx.emit("phase_start", {
+                    "phase": "iterating",
+                    "message": "正在执行工作流...",
+                })
+                await self._stream_graph(ctx, recursion_limit)
+            else:
+                ctx.state = await self.graph.ainvoke(
+                    ctx.state, config={"recursion_limit": recursion_limit}
+                )
+            ctx.graph_ran = True
+        except Exception as e:
+            ctx.success = False
+            if ctx.stream:
+                await ctx.emit("error", {"message": f"生成过程出错: {str(e)}"})
+            self._rollback_sandbox(ctx)
+            if not ctx.stream:
+                raise
+
+    async def _stream_graph(self, ctx: "_PipelineContext", recursion_limit: int) -> None:
+        """流式主图：astream_events + 节点输出到 SSE 事件的映射（P1-3 契约）。"""
+        final_state = None
+        async for event in self.graph.astream_events(
+            ctx.state, version="v2", config={"recursion_limit": recursion_limit}
+        ):
+            kind = event.get("event", "")
+            node_name = event.get("name", "")
+
+            if kind == "on_chain_end" and node_name == "LangGraph":
+                output = event.get("data", {}).get("output", {})
+                if output and isinstance(output, dict):
+                    final_state = output
+                continue
+
+            if kind == "on_chain_start" and node_name not in ("__start__", "__end__", "LangGraph"):
+                await ctx.emit("phase_start", {
+                    "phase": node_name,
+                    "message": f"正在执行: {node_name}...",
+                })
+            elif kind == "on_chain_end" and node_name not in ("__start__", "__end__", "LangGraph"):
+                output = event.get("data", {}).get("output", {})
+                if output and isinstance(output, dict):
+                    # P1-3 契约：补发前端 handler 期待但后端从未发的事件
+                    gdm = output.get("game_design_model")
+                    if gdm and isinstance(gdm, dict) and node_name == "game_designer":
+                        await ctx.emit("game_design", {
+                            "game_title": gdm.get("game_title") or gdm.get("title") or "",
+                            "genre": gdm.get("genre", ""),
+                            "camera_mode": gdm.get("camera_mode") or gdm.get("camera", {}).get("type", ""),
+                            "objectives": gdm.get("objectives", []),
+                            "mechanics": gdm.get("mechanics", []),
+                        })
+                    new_plan = output.get("task_plan")
+                    if new_plan and node_name == "planner":
+                        await ctx.emit("task_plan", {
+                            "tasks": new_plan,
+                            "message": f"任务计划生成完成，共 {len(new_plan)} 项",
+                        })
+                    # 品类智能匹配结果：SSE 推给前端展示（基款/难度）
+                    genre_match = output.get("genre_match")
+                    if genre_match and node_name == "planner":
+                        await ctx.emit("genre", {
+                            "genre": genre_match.get("genre") or "",
+                            "representative": genre_match.get("representative") or "",
+                            "difficulty": genre_match.get("difficulty") or "medium",
+                            "message": f"品类匹配: {genre_match.get('genre') or '通用'} · 难度 {genre_match.get('difficulty') or 'medium'}",
+                        })
+
+                    new_code = output.get("code_generated", {})
+                    if new_code:
+                        for file_path, content in new_code.items():
+                            await ctx.emit("code_file", {
+                                "file_path": file_path,
+                                "content": content,
+                            })
+
+                    review = output.get("review_result")
+                    if review:
+                        await ctx.emit("review_result", review)
+
+                    # M2-06：图内 scene 任务缓冲的场景事件在此回放
+                    # （IR 已在节点内落盘，回放保证"落盘先于 scene_complete"）
+                    scene_events = output.get("scene_events")
+                    if scene_events:
+                        await self._replay_scene_events(scene_events, ctx.emit)
+
+        if final_state is not None:
+            ctx.state = final_state
+
+    async def _phase_metrics(self, ctx: "_PipelineContext") -> None:
+        """任务/文件/修复计数（原两入口各写一遍的同一段）。"""
+        from src.utils.metrics import record_file_generated, record_fix_attempt, record_task_completed
+
+        state = ctx.state
+        for task in state.get("task_plan", []):
+            if task.get("status") == TaskStatus.COMPLETED.value:
+                record_task_completed(task.get("type", "unknown"))
+
+        for file_path in state.get("code_generated", {}).keys():
+            ext = file_path.rsplit(".", 1)[-1] if "." in file_path else "unknown"
+            record_file_generated(ext)
+
+        for fix in state.get("fix_history", []):
+            record_fix_attempt(fix.get("success", False))
+
+    async def _phase_post(self, ctx: "_PipelineContext") -> None:
+        # M2-06：scene 任务已归队图内分发，不再有图外场景任务可等待
+        await self._post_process(ctx.state, ctx.emit)
+
+    async def _phase_godot(self, ctx: "_PipelineContext") -> None:
+        status = ctx.state.get("scene_status")
+        if status in (None, "pending", "skipped"):
+            await self._try_godot_pipeline(ctx.state, ctx.emit)
+            return
+        # 场景节点已经把 .tscn 写好时，构建阶段不再重跑。
+        # 仍要把 project.godot 和本次生成的脚本补到同一目录：
+        # gd-guard 把「有脚本但没有 project.godot」判成拦截，冒烟也要 res:// 主场景。
+        if status == "built":
+            self._handoff_built_project(ctx.state)
+
+    def _handoff_built_project(self, state: GameDevState) -> None:
+        """场景已落盘后，把工程骨架和生成脚本交到闸门与冒烟能读到的位置。"""
+        cfg = self._godot_project_config(state)
+        if not cfg:
+            return
+        project_path = (cfg.get("godot") or {}).get("project_path") or ""
+        if not project_path or not os.path.isdir(project_path):
+            return
+        from pathlib import Path
+
+        self._ensure_project_skeleton(Path(project_path), state)
+
+        files: Dict[str, str] = {}
+        for rel, content in (state.get("code_generated") or {}).items():
+            if isinstance(rel, str) and isinstance(content, str) and rel.endswith(".gd"):
+                files[rel] = content
+        if files:
+            from src.engine.godot import GodotEditor
+
+            GodotEditor(cfg).import_files(files)
+
+        main_scene = os.path.join(project_path, "scenes", "main.tscn")
+        if os.path.isfile(main_scene):
+            state["scene_path"] = "res://scenes/main.tscn"
+
+    async def _phase_verify(self, ctx: "_PipelineContext") -> None:
+        ctx.blocked, ctx.smoke_summary = await self._run_verification_chain(
+            ctx.state, ctx.emit
+        )
+
+    async def _phase_finalize(self, ctx: "_PipelineContext") -> None:
+        """complete 事件（仅流式）+ 沙箱合并；gd-guard 拦截时不合并回主线。"""
+        if ctx.blocked:
+            ctx.stop = True
+            return
+        if ctx.stream:
+            state = ctx.state
+            await ctx.emit("complete", {
+                "phase": "complete",
+                "message": "代码生成完成！",
+                "files": state.get("code_generated", {}),
+                "task_count": len(state.get("task_plan", [])),
+                "fix_count": len(state.get("fix_history", [])),
+                "scene_status": state.get("scene_status", "pending"),
+                "scene_path": state.get("scene_path", ""),
+                "runnable": state.get("runnable"),
+                "runtime_smoke_errors": ctx.smoke_summary.get("runtime_smoke_errors", [])[:5],
+                "runtime_smoke_skipped": ctx.smoke_summary.get("runtime_smoke_skipped", False),
+                "playtest": {
+                    "ok": (state.get("playtest") or {}).get("ok"),
+                    "skipped": (state.get("playtest") or {}).get("skipped", False),
+                    "run_id": (state.get("playtest") or {}).get("run_id"),
+                },
+                "warnings": state.get("warnings", []),
+                **self._preview_meta(state),
+            })
+        self._merge_sandbox(ctx)
+
+    # ── 沙箱收尾小工具（原内联在两入口的 except/finally 里） ──
+
+    def _rollback_sandbox(self, ctx: "_PipelineContext") -> None:
+        if ctx.sandbox_task and self.sandbox_enabled and self.sandbox_auto_rollback:
+            try:
+                self.sandbox.rollback(ctx.sandbox_task)
+            except Exception as e:
+                self.logger.warning("sandbox_rollback_failed", error=str(e))
+
+    def _merge_sandbox(self, ctx: "_PipelineContext") -> None:
+        if ctx.sandbox_task and self.sandbox_enabled and self.sandbox_auto_merge:
+            try:
+                self.sandbox.merge(ctx.sandbox_task)
+            except Exception as e:
+                self.logger.warning("sandbox_merge_failed", error=str(e))
+
+    # ========== 运行入口 ==========
+
+    async def run(self, input_state: Dict[str, Any]) -> Dict[str, Any]:
+        """运行工作流（批处理模式）
+
+        M1-01/M1-04：与 run_with_streaming 共用 _execute 阶段驱动，
+        本入口只是"无事件回调"的薄包装。
+        """
+        return await self._execute(input_state, event_callback=None, stream=False)
+
+    async def run_with_streaming(
+        self, input_state: Dict[str, Any], event_callback
+    ) -> Dict[str, Any]:
+        """运行工作流（流式模式）
+
+        M1-01/M1-04：与 run 共用 _execute 阶段驱动，
+        本入口只是"带事件回调"的薄包装。
+        """
+        return await self._execute(
+            input_state, event_callback=event_callback, stream=True
+        )
 
 def create_workflow(config: Dict[str, Any]) -> GameDevWorkflow:
     """创建工作流实例"""

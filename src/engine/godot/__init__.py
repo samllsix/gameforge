@@ -17,44 +17,14 @@ import structlog
 
 logger = structlog.get_logger()
 
-_ENV_TMPL = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?\}")
-
-
-def _resolve_env(value: str) -> str:
-    """展开 ``${VAR}`` / ``${VAR:default}`` 形式的环境变量模板。
-
-    配置加载器（yaml.safe_load）不会解析这类模板，而 config.yaml 中的
-    ``godot.editor_path: ${GODOT_EDITOR_PATH:}`` 会原样保留为字面量字符串。
-    若不展开，``GodotEditor`` 会拿到字面量 ``${GODOT_EDITOR_PATH:}``（truthy），
-    导致 ``or os.getenv(...)`` 兜底永不触发、``validate()`` 误判引擎缺失。
-    """
-    if not value or "${" not in value:
-        return value
-
-    def _sub(m: "re.Match") -> str:
-        name = m.group(1)
-        default = m.group(2) if m.group(2) is not None else ""
-        return os.getenv(name, default)
-
-    return _ENV_TMPL.sub(_sub, value)
-
-
-def _normalize_godot_path(p: str) -> str:
-    """把 Git Bash 风格的 /d/godot/... 归一化为 Windows 的 D:/godot/...
-
-    在 Windows 上 Python 的 os.path 不会翻译 /d/ 前缀，直接当成相对路径，
-    导致 isfile 失败、headless 路径无法识别。
-    """
-    if not p:
-        return p
-    if (
-        p.startswith("/")
-        and len(p) > 2
-        and p[1].isalpha()
-        and p[2] == "/"
-    ):
-        return p[1].upper() + ":" + p[2:]
-    return p
+# 引擎对接收口（M6-06/07）：以下符号的实现已迁至 engine/godot/session.py，
+# 此处 re-export 保持历史 import 点不变（supervisor / runtime_smoke / playtest /
+# export_kit 及 6 处 editor_path 解析点均从本包导入它们）。
+from src.engine.godot.session import (  # noqa: F401
+    _normalize_godot_path,
+    _resolve_env,
+    godot_user_env,
+)
 
 
 @dataclass
@@ -80,10 +50,10 @@ class GodotCompiler:
     """Godot 编译器 — 通过 headless 模式验证 GDScript 语法"""
 
     def __init__(self, config: Dict[str, Any]):
+        from src.engine.godot.session import GodotSession
+
         godot_config = config.get("godot", {})
-        self.editor_path = _normalize_godot_path(_resolve_env(
-            godot_config.get("editor_path", "") or os.getenv("GODOT_EDITOR_PATH", "")
-        ))
+        self.editor_path = GodotSession.executable(config)
         self.project_path = _normalize_godot_path(_resolve_env(
             godot_config.get("project_path", "") or os.getenv("GODOT_PROJECT_PATH", "")
         ))
@@ -123,6 +93,7 @@ class GodotCompiler:
                 cmd, capture_output=True, text=True, timeout=self.timeout,
                 encoding="utf-8", errors="replace",
                 cwd=self.project_path,
+                env=godot_user_env(),
             )
 
             errors = self._parse_errors(result.stderr)
@@ -193,10 +164,10 @@ class GodotEditor:
     """
 
     def __init__(self, config: Dict[str, Any]):
+        from src.engine.godot.session import GodotSession
+
         godot_config = config.get("godot", {})
-        self.editor_path = _normalize_godot_path(_resolve_env(
-            godot_config.get("editor_path", "") or os.getenv("GODOT_EDITOR_PATH", "")
-        ))
+        self.editor_path = GodotSession.executable(config)
         self.project_path = _normalize_godot_path(_resolve_env(
             godot_config.get("project_path", "") or os.getenv("GODOT_PROJECT_PATH", "")
         ))
@@ -277,6 +248,7 @@ class GodotEditor:
                 cmd, capture_output=True, text=True, timeout=self.timeout,
                 encoding="utf-8", errors="replace",
                 cwd=self.project_path,
+                env=godot_user_env(),
             )
             output = result.stdout + result.stderr
             errors = self._parse_headless_errors(output)
@@ -401,6 +373,7 @@ class GodotEditor:
                 cmd, capture_output=True, text=True, timeout=self.timeout,
                 encoding="utf-8", errors="replace",
                 cwd=self.project_path,
+                env=godot_user_env(),
             )
             return {
                 "status": "success" if result.returncode == 0 else "error",
@@ -425,6 +398,7 @@ class GodotEditor:
                 [self.editor_path, "--version"],
                 capture_output=True, text=True, timeout=10,
                 encoding="utf-8", errors="replace",
+                env=godot_user_env(),
             )
             version_str = result.stdout.strip()
             major = int(version_str.split(".")[0]) if version_str else self.godot_version
@@ -521,6 +495,7 @@ class GodotEditor:
                 cmd, capture_output=True, text=True, timeout=timeout,
                 encoding="utf-8", errors="replace",
                 cwd=project_path,
+                env=godot_user_env(),
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"Godot 渲染超时（{timeout}s）"}

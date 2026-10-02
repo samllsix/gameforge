@@ -2,13 +2,12 @@
 
 核心回归点：Python 侧 GodotSceneBuilder.build_tscn() 必须产出含真实 Godot
 节点类型（CharacterBody2D / MeshInstance3D / Camera2D 等）的合法 .tscn，
-且 GodotHTTPClient.send_scene 在有 tscn 文本时优先以 {"tscn":...} 发送，
-从而让插件端直接落盘、绕开其类型错配逻辑。
+且 scene_generator 落盘只走 paths 契约（projects/<project_id>/scenes/）。
 """
 
 import asyncio
+from pathlib import Path
 
-from src.engine.godot.godot_http_client import GodotHTTPClient
 from src.engine.godot.scene_builder import GodotSceneBuilder
 
 
@@ -58,65 +57,15 @@ def test_build_tscn_detects_3d_dimension():
     assert 'type="CharacterBody3D"' in tscn
 
 
-def test_send_scene_uses_tscn_payload(monkeypatch):
-    captured = {}
+def test_http_client_module_removed():
+    """M6-02/03/04 契约：8765 HTTP 客户端模块必须已删除。
 
-    class _FakeResp:
-        status_code = 200
+    原 send_scene 两个用例随 GodotHTTPClient 一并移除；落盘路径由
+    test_disk_fallback_* 与 test_build_tscn_* 覆盖。
+    """
+    import importlib.util
 
-        def json(self):
-            return {"status": "success", "scene_path": "res://scenes/X.tscn", "object_count": 0}
-
-    class _FakeClient:
-        async def post(self, path, json=None):
-            captured["path"] = path
-            captured["json"] = json
-            return _FakeResp()
-
-    client = GodotHTTPClient()
-    captured_client = _FakeClient()
-
-    async def _fake_get_client():
-        return captured_client
-
-    monkeypatch.setattr(client, "_get_client", _fake_get_client)
-
-    tscn_text = "[gd_scene load_steps=1 format=3]\n[node name=\"X\" type=\"Node2D\"]\n"
-    result = asyncio.run(client.send_scene({"scene_name": "X"}, tscn_text=tscn_text))
-
-    assert captured["path"] == "/api/scene/generate"
-    assert captured["json"]["tscn"] == tscn_text
-    assert captured["json"]["scene_name"] == "X"
-    assert result["status"] == "success"
-
-
-def test_send_scene_falls_back_to_desc(monkeypatch):
-    captured = {}
-
-    class _FakeResp:
-        status_code = 200
-
-        def json(self):
-            return {"status": "success"}
-
-    class _FakeClient:
-        async def post(self, path, json=None):
-            captured["json"] = json
-            return _FakeResp()
-
-    client = GodotHTTPClient()
-    captured_client = _FakeClient()
-
-    async def _fake_get_client():
-        return captured_client
-
-    monkeypatch.setattr(client, "_get_client", _fake_get_client)
-
-    desc = {"scene_name": "Y", "game_objects": []}
-    asyncio.run(client.send_scene(desc))  # 无 tscn_text
-
-    assert "tscn" not in captured["json"]
-    assert captured["json"] == desc
+    assert importlib.util.find_spec("src.engine.godot.godot_http_client") is None
 
 
 def test_build_tscn_2d_scene_no_3d_materials():
@@ -260,3 +209,89 @@ def test_build_tscn_no_3d_objects_in_2d_scene():
     assert "MeshInstance2D" not in tscn
     assert "BoxMesh" not in tscn
     assert "QuadMesh" not in tscn
+
+
+# ---------------- M6-01：落盘目录契约（禁写 cwd / GODOT_PROJECT_PATH） ----------------
+
+_DISK_FALLBACK_DESC = {
+    # 唯一场景名：仓库 scenes/ 下已跟踪 GameScene.tscn 等历史文件，
+    # 用专属名字才能断言"cwd 没被写入"而不误伤既有文件。
+    "scene_name": "M601RegressionScene",
+    "camera": {"orthographic": True, "background_color": [0.1, 0.1, 0.1, 1.0]},
+    "game_objects": [
+        {"name": "Player", "role": "player", "type": "CharacterBody2D",
+         "position": [0, 0, 0], "color": [1, 0, 0, 1]},
+    ],
+}
+
+
+def _make_disk_fallback_agent(monkeypatch):
+    """构造一个走"auto_build_scene=True → .tscn 落盘"分支的 SceneGeneratorAgent。
+
+    M6-03/04：8765 HTTP 编辑器插件通路已移除，编辑器健康探测随之消失，
+    落盘是唯一构建路径（原 check_health 猴子补丁不再需要）。
+    """
+    from src.agents.scene_generator import SceneGeneratorAgent
+
+    agent = SceneGeneratorAgent({"godot": {"auto_build_scene": True}})
+
+    async def _fake_desc(requirements, task_plan, engine, gdm=None, file_metadata=None):
+        return _DISK_FALLBACK_DESC, None
+
+    monkeypatch.setattr(agent, "_generate_scene_description", _fake_desc)
+    return agent
+
+
+def test_disk_fallback_writes_to_projects_dir_not_cwd(monkeypatch, tmp_path):
+    """M6-01：auto_build 开启时 .tscn 必须落 projects/<pid>/scenes/。
+
+    禁止回落 GODOT_PROJECT_PATH / os.getcwd()——那会把生成物写进
+    仓库根，覆盖 scripts/、scenes/ 已跟踪源码（实测发生过的写穿事故）。
+    """
+    from src.core import paths
+
+    projects_root = tmp_path / "projects"
+    monkeypatch.setattr(paths, "PROJECTS_ROOT", projects_root)
+
+    trap_dir = tmp_path / "trap_repo_root"
+    trap_dir.mkdir(exist_ok=True)
+    monkeypatch.setenv("GODOT_PROJECT_PATH", str(trap_dir))
+
+    agent = _make_disk_fallback_agent(monkeypatch)
+    state = {
+        "preview_project_id": "brick_breaker_test",
+        "project_context": {"requirements": "2D打砖块", "engine": "godot"},
+        "code_generated": {},
+    }
+    result = asyncio.run(agent.execute(state))
+
+    assert result["scene_status"] == "built"
+    assert result["scene_path"] == "res://scenes/main.tscn"
+    project = projects_root / "brick_breaker_test"
+    scenes = project / "scenes"
+    assert (scenes / "M601RegressionScene.tscn").is_file(), f".tscn 应落 {scenes}"
+    assert (scenes / "main.tscn").is_file(), "主场景必须是 scenes/main.tscn"
+    project_godot = (project / "project.godot").read_text(encoding="utf-8")
+    assert 'run/main_scene="res://scenes/main.tscn"' in project_godot
+    # 陷阱目录与进程 cwd 都不得被写入
+    assert not (trap_dir / "scenes").exists(), "不得写 GODOT_PROJECT_PATH 指向的目录"
+    assert not (Path.cwd() / "scenes" / "M601RegressionScene.tscn").exists(), "不得写进程工作目录"
+
+
+def test_disk_fallback_without_project_id_returns_error(monkeypatch, tmp_path):
+    """state 解析不出 project_id 时必须报错，禁止静默回落 cwd。"""
+    from src.core import paths
+
+    projects_root = tmp_path / "projects"
+    monkeypatch.setattr(paths, "PROJECTS_ROOT", projects_root)
+
+    agent = _make_disk_fallback_agent(monkeypatch)
+    state = {
+        "project_context": {"requirements": "做一个游戏", "engine": "godot"},
+        "code_generated": {},
+    }
+    result = asyncio.run(agent.execute(state))
+
+    assert result["scene_status"] == "error"
+    assert "无法确定项目目录" in result["scene_error"]
+    assert not (Path.cwd() / "scenes" / "M601RegressionScene.tscn").exists(), "解析失败时也不得写 cwd"

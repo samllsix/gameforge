@@ -13,29 +13,92 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import structlog
 
 logger = structlog.get_logger()
 
-_GUARD_NAME = "gd-guard.exe"
+# 危险 API 黑名单。**单一事实源是 Rust 侧 tools/gd-guard/src/main.rs 的
+# BLOCK_PATTERNS**（真正执行拦截的那一份）；此处是它的 Python 镜像，仅供代码
+# 生成提示词使用——生成时就告诉 LLM 别用，比生成后拦截便宜一个数量级。
+# 两侧必须逐项一致，由 tests/unit/test_gd_guard_blacklist_sync.py 断言（改一侧
+# 必须同步另一侧，否则测试红）。
+# 顺序刻意与 BLOCK_PATTERNS 保持一致，方便肉眼 diff。
+DANGEROUS_APIS = [
+    # 执行
+    "OS.execute", "OS.create_process", "OS.shell_open",
+    # 文件
+    "FileAccess", "DirAccess", "FileAccess.open_encrypted", "ResourceSaver.save",
+    # 网络
+    "TCPServer", "StreamPeerTCP", "UDPServer", "PacketPeerUDP", "PacketPeerStream",
+    "HTTPRequest", "HTTPClient", "WebSocketPeer", "WebSocketMultiplayerPeer",
+    # 联机
+    "ENetMultiplayerPeer", "MultiplayerAPI", "SceneMultiplayer",
+    # Web 逃逸 / 运行时反射 / 引擎探针
+    "JavaScriptBridge",
+    "ClassDB.class_call_static", "ClassDB.instantiate",
+    "Performance.get_monitor", "Engine.get_frames()",
+]
 _repo_root = Path(__file__).resolve().parents[3]
 
 
+def _guard_binary_names() -> List[str]:
+    """按平台返回 gd-guard 二进制的候选文件名。
+
+    Cargo 只在 Windows 上给可执行文件加 ``.exe``，Linux/macOS 的产物是不带
+    后缀的 ``gd-guard``（Cargo.toml 未声明 [[bin]]，二进制名取 package name）。
+    此前这里只找 ``gd-guard.exe``，导致类 Unix 平台即使 ``cargo build`` 成功
+    也定位不到，``scan_project`` 永远返回 unavailable——安全闸门静默失效。
+    两个名字都找，顺序按平台优先。
+    """
+    if sys.platform == "win32":
+        return ["gd-guard.exe", "gd-guard"]
+    return ["gd-guard", "gd-guard.exe"]
+
+
+#: CI 预编译二进制的平台目录名（tools/gd-guard/bin/<平台>/gd-guard[.exe]）。
+#: 免去每人本地 cargo build；优先于本地 target/ 构建产物。
+_GUARD_BIN_PLATFORM_DIR = {
+    "win32": "windows",
+    "darwin": "macos",
+    "linux": "linux",
+}.get(sys.platform, "linux")
+
+
 def find_guard() -> Optional[str]:
-    """定位 gd-guard 二进制: 仓库构建产物 → PATH。找不到返回 None。"""
-    candidates = [
-        _repo_root / "tools" / "gd-guard" / "target" / "release" / _GUARD_NAME,
-        _repo_root / "tools" / "gd-guard" / "target" / "debug" / _GUARD_NAME,
-    ]
-    for c in candidates:
-        if c.is_file():
-            return str(c)
+    """定位 gd-guard 二进制: CI 预编译 bin/ → 仓库构建产物 → PATH。
+
+    找不到返回 None。M5-02：调用方（/health、workflow）必须把"找不到"
+    当作显式状态暴露，而不是静默失败开放。
+    """
+    # 1) CI 预编译的三平台二进制
+    for name in _guard_binary_names():
+        candidate = (
+            _repo_root / "tools" / "gd-guard" / "bin" / _GUARD_BIN_PLATFORM_DIR / name
+        )
+        if candidate.is_file():
+            return str(candidate)
+
+    # 2) 本地 cargo build 产物
+    for name in _guard_binary_names():
+        for candidate in (
+            _repo_root / "tools" / "gd-guard" / "target" / "release" / name,
+            _repo_root / "tools" / "gd-guard" / "target" / "debug" / name,
+        ):
+            if candidate.is_file():
+                return str(candidate)
+
+    # 3) PATH
     from shutil import which
 
-    return which(_GUARD_NAME)
+    for name in _guard_binary_names():
+        found = which(name)
+        if found:
+            return found
+    return None
 
 
 def scan_project(project_path: str, timeout: float = 120.0) -> Dict[str, Any]:
