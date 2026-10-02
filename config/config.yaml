@@ -153,6 +153,9 @@ mcp:
       - STEP_BASE_URL=${STEP_BASE_URL:https://api.stepfun.com/step_plan/v1}
       - SENSENOVA_API_KEY=${SENSENOVA_API_KEY:}
       - SENSENOVA_BASE_URL=${SENSENOVA_BASE_URL:https://token.sensenova.cn/v1}
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:}
+      - DASHSCOPE_BASE_URL=${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
+      - DASHSCOPE_IMAGE_MODEL=${DASHSCOPE_IMAGE_MODEL:qwen-image-2.0}
       - IMAGE_PREFER_PROVIDER=${IMAGE_PREFER_PROVIDER:step}
     engine:
       transport: stdio

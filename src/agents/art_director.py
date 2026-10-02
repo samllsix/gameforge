@@ -28,6 +28,10 @@ _FALLBACK_TEMPLATES: Dict[str, str] = {
     "decoration": "single {m2} themed scenery prop game sprite, centered in frame",
     "npc": "single {m1} themed villager NPC game sprite, full body, centered in frame",
     "icon": "square game app icon, {m1} themed emblem, bold silhouette, centered, no text",
+    # 阶段 B：角色部件槽，给骨架拼合用，不进场景实体
+    "part_head": "isolated {m1} character head only, side view, game sprite part, centered, plain background",
+    "part_torso": "isolated {m1} character torso and arms only, no head, no legs, side view, centered, plain background",
+    "part_weapon": "single {m1} themed handheld tool, side view, game sprite part, centered, plain background",
 }
 
 _REQUIRED_SLOTS = set(_FALLBACK_TEMPLATES.keys())
@@ -197,7 +201,7 @@ def plan_art(scene_ir: Any, requirements: Optional[str] = None) -> Dict[str, str
     requirements 为原始需求文本：当 SceneIR.theme 无法命中主题包时
     （theme 常为游戏标题），按需求关键词匹配主题包纠偏。
 
-    LLM 一次调用产出全部槽位（比逐槽 smart_prompt 便宜 9 倍），
+    LLM 一次调用产出全部槽位（含 part_head/part_torso/part_weapon），
     输出缺槽/解析失败 → 按槽回落母题组合模板，保证恒有可用方案。
 
     P2：槽位提示词允许包含简要画法描述（材质/光照/描边/剪影，
@@ -233,7 +237,8 @@ def plan_art(scene_ir: Any, requirements: Optional[str] = None) -> Dict[str, str
                 f"readable silhouette, matching material feel across all slots. "
                 f'Reply with STRICT JSON only: '
                 f'{{"background":"...","player":"...","enemy":"...","pickup":"...",'
-                f'"ground":"...","platform":"...","decoration":"...","npc":"...","icon":"..."}}'
+                f'"ground":"...","platform":"...","decoration":"...","npc":"...","icon":"...",'
+                f'"part_head":"...","part_torso":"...","part_weapon":"..."}}'
             )}],
             max_tokens=2000,
             temperature=0.4,

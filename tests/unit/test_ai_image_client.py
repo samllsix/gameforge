@@ -8,7 +8,12 @@ import base64
 import sys
 import types
 
-from src.image.ai_image_client import AIImageClient, ImageResult, StepImageProvider
+from src.image.ai_image_client import (
+    AIImageClient,
+    DashScopeImageProvider,
+    ImageResult,
+    StepImageProvider,
+)
 
 
 def _make_client(tmp_path):
@@ -138,3 +143,102 @@ def test_step_provider_payload_includes_image_urls(monkeypatch, tmp_path):
     assert result.success
     assert captured["payload"]["image_urls"] == ["data:image/png;base64,AAAA"]
     assert captured["payload"]["model"] == "step-image-edit-2"
+
+
+def test_dashscope_registers_and_is_preferred(tmp_path, monkeypatch):
+    """只配百炼 key 时，客户端注册 dashscope，并尊重 IMAGE_PREFER_PROVIDER。"""
+    monkeypatch.delenv("STEP_API_KEY", raising=False)
+    monkeypatch.delenv("SENSENOVA_API_KEY", raising=False)
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.setenv("IMAGE_PREFER_PROVIDER", "dashscope")
+    client = AIImageClient(
+        output_dir=str(tmp_path),
+        fallback_to_procedural=False,
+        step_api_key="",
+        sensenova_api_key="",
+        dashscope_api_key="sk-test",
+    )
+    assert client.get_available_providers() == ["dashscope"]
+    assert client.prefer_provider == "dashscope"
+
+
+def test_dashscope_size_and_i2i_payload(monkeypatch, tmp_path):
+    """百炼：小图抬到最小面积，参考图进入 content，尺寸用星号。"""
+    captured = {}
+
+    class _FakeResponse:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "output": {
+                    "choices": [
+                        {"message": {"content": [{"image": "https://example.invalid/a.png"}]}}
+                    ]
+                },
+                "usage": {"width": 512, "height": 512},
+                "request_id": "req-1",
+            }
+
+    class _PngResponse:
+        def raise_for_status(self):
+            pass
+
+        @property
+        def content(self):
+            import io
+
+            from PIL import Image
+
+            buf = io.BytesIO()
+            Image.new("RGB", (8, 8), (9, 8, 7)).save(buf, format="PNG")
+            return buf.getvalue()
+
+    class _FakeAsyncClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["payload"] = json
+            captured["auth"] = (headers or {}).get("Authorization")
+            return _FakeResponse()
+
+        async def get(self, url):
+            captured["get"] = url
+            return _PngResponse()
+
+    monkeypatch.setitem(sys.modules, "httpx", types.SimpleNamespace(AsyncClient=_FakeAsyncClient))
+
+    provider = DashScopeImageProvider(api_key="sk-test", model="qwen-image-2.0")
+    assert provider.resolve_size((64, 64)) == (512, 512)
+    fixed = DashScopeImageProvider(api_key="sk-test", model="qwen-image-plus")
+    assert fixed.resolve_size((512, 512)) == (1328, 1328)
+
+    result = asyncio.run(provider.generate_image(
+        prompt="a coin",
+        size=(64, 64),
+        output_dir=str(tmp_path),
+        image_urls=["data:image/png;base64,AAAA"],
+    ))
+    assert result.success
+    assert result.image_path
+    payload = captured["payload"]
+    assert payload["model"] == "qwen-image-2.0"
+    assert payload["parameters"]["size"] == "512*512"
+    assert payload["parameters"]["watermark"] is False
+    content = payload["input"]["messages"][0]["content"]
+    assert content[0] == {"image": "data:image/png;base64,AAAA"}
+    assert content[1]["text"] == "a coin"
+    assert captured["auth"] == "Bearer sk-test"
+    assert captured["url"].endswith("/services/aigc/multimodal-generation/generation")

@@ -82,6 +82,27 @@ def _build_action_sequence(
     return seq
 
 
+def render_pose_frames(
+    template: str = "humanoid",
+    action: str = "idle",
+    frames: int = 2,
+    pixel_size: int = 4,
+    quantize: bool = False,
+) -> List[Image.Image]:
+    """把姿态序列渲成逐帧 PNG（内存图），供角色动画模板源复用。"""
+    from .character_template import pose_sequence
+
+    sequence = pose_sequence(template, action, frames)
+    character = get_template(template)
+    rendered: List[Image.Image] = []
+    for pose in sequence:
+        image = _render_grid_to_array(pose.cells, character.palette_map, pixel_size)
+        if quantize:
+            image = quantize_to_palette(image)
+        rendered.append(image)
+    return rendered
+
+
 def generate_p2p_sprite(
     template: str = "humanoid",
     palette: Optional[List[str]] = None,

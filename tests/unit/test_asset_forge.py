@@ -57,6 +57,16 @@ def test_forge_disabled_by_env(monkeypatch, tmp_path):
     assert asset_forge.forge_assets(default_scene_ir(), str(tmp_path)) == {}
 
 
+def test_providers_available_accepts_dashscope(monkeypatch):
+    from src.engine.godot import asset_forge
+
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
+    monkeypatch.delenv("STEP_API_KEY", raising=False)
+    monkeypatch.delenv("SENSENOVA_API_KEY", raising=False)
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test")
+    assert asset_forge._providers_available() is True
+
+
 def test_forge_skips_without_provider(monkeypatch, tmp_path):
     from src.engine.godot import asset_forge
     monkeypatch.setenv("GAMEFORGE_ASSETS_ENABLED", "1")

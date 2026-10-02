@@ -54,6 +54,7 @@ def test_build_player_animations_procedural(tmp_path: Path):
     result = build_player_animations(
         str(project),
         prefer_ai=False,
+        anim_source="ai",
         force=True,
     )
     assert result["ok"] is True

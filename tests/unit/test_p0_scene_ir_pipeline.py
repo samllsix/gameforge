@@ -261,7 +261,7 @@ def test_plan_art_without_requirements_keeps_generic(monkeypatch):
 
     plan = plan_art(ir)
 
-    assert len(plan) == 9
+    assert len(plan) == 12
     assert "hero character" in plan["player"]
 
 

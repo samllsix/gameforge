@@ -19,15 +19,17 @@ def test_fallback_uses_theme_nouns(monkeypatch):
     assert "farmer" in plan["player"]
     assert "crow" in plan["enemy"]
     assert "grass" in plan["ground"]
-    # 9 个槽位全齐
-    assert len(plan) == 9
+    # 9 个场景槽 + 3 个部件槽
+    assert len(plan) == 12
+    assert "farmer" in plan["part_head"]
+    assert "part_torso" in plan and "part_weapon" in plan
 
 
 def test_fallback_unknown_theme_generic(monkeypatch):
     _no_llm(monkeypatch)
     ir = default_scene_ir(theme="sky_blue", genre="platformer")
     plan = plan_art(ir)
-    assert len(plan) == 9
+    assert len(plan) == 12
     assert "hero character" in plan["player"]
 
 
@@ -53,7 +55,7 @@ def test_llm_partial_plan_falls_back_per_slot(monkeypatch):
     ir = default_scene_ir(theme="neon_city", genre="shooter")
     plan = plan_art(ir)
     assert plan["background"] == "cyber skyline"       # LLM 的被采用
-    assert len(plan) == 9                              # 缺槽回落补齐
+    assert len(plan) == 12                             # 缺槽回落补齐，含部件槽
 
 
 class _FakeLLM:

@@ -24,6 +24,29 @@ logger = structlog.get_logger()
 
 _gen_dirname = os.path.join("assets", "gen")
 
+# 阶段 B 部件槽。不进 _SPEC，避免默认锻造多打 3 次生图。
+# GAMEFORGE_PLAYER_PARTS=1 时才生成，并作为 player 的风格参考。
+_PART_SPEC: Dict[str, Dict[str, Any]] = {
+    "part_head": {
+        "size": (512, 512),
+        "pixel": (32, 32),
+        "remove_background": True,
+        "prompt": "isolated character head only, side view, game sprite part, centered, plain background",
+    },
+    "part_torso": {
+        "size": (512, 512),
+        "pixel": (32, 32),
+        "remove_background": True,
+        "prompt": "isolated character torso and arms only, no head, no legs, side view, centered, plain background",
+    },
+    "part_weapon": {
+        "size": (512, 512),
+        "pixel": (32, 32),
+        "remove_background": True,
+        "prompt": "single handheld tool, side view, game sprite part, centered, plain background",
+    },
+}
+
 _path_locks: Dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
@@ -190,7 +213,11 @@ def _providers_available() -> bool:
         ))
     except Exception:  # noqa: BLE001
         pass
-    return bool(os.getenv("STEP_API_KEY") or os.getenv("SENSENOVA_API_KEY"))
+    return bool(
+        os.getenv("STEP_API_KEY")
+        or os.getenv("SENSENOVA_API_KEY")
+        or os.getenv("DASHSCOPE_API_KEY")
+    )
 
 
 def _smart_prompt(scene_ir: Any, role: str, fallback: str, entity_name: str) -> str:
@@ -420,7 +447,10 @@ def _generate_one(
     out_key: 落盘文件名（缺省同 key；变体用 enemy2/enemy3 复用 enemy 的 _SPEC）。
     same_subject: True 时用 edit 模式包 prompt（保留参考图主体，用于敌变体）。
     """
-    spec = _SPEC[key]
+    spec = _SPEC.get(key) or _PART_SPEC.get(key)
+    if spec is None:
+        logger.warning("asset_forge.unknown_slot", asset=key)
+        return None
     name = out_key or key
     out_path = os.path.join(project_path, _gen_dirname, f"{name}.png")
     if os.path.isfile(out_path):
@@ -701,6 +731,30 @@ def forge_assets(
                         continue
                     if path:
                         results[name] = path
+
+        # 阶段 B：可选部件图。默认关，避免每次锻造多 3 次生图。
+        # 打开后用 player 作参考，失败不影响其余槽位。
+        parts_on = os.getenv("GAMEFORGE_PLAYER_PARTS", "0").strip().lower() not in {"0", "false", "no"}
+        if parts_on:
+            player_png = os.path.join(project_path, _gen_dirname, "player.png")
+            part_refs = [player_png] if os.path.isfile(player_png) else None
+            for slot, spec in _PART_SPEC.items():
+                part_prompt = (art_prompts or {}).get(slot) or spec["prompt"]
+                try:
+                    part_path = _generate_one(
+                        slot,
+                        project_path,
+                        per_image_timeout,
+                        part_prompt,
+                        pixel_ctx,
+                        style_ctx,
+                        part_refs,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("asset_forge.part_failed", asset=slot, error=str(e))
+                    continue
+                if part_path:
+                    results[slot] = part_path
 
         # P4 保底 / 开关关闭：变体缺失（i2i 全败或未启用）→ 色相偏移补齐。
         # i2i 成功时两个变体都在，这里是 no-op。
