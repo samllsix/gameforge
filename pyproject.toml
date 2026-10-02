@@ -37,6 +37,9 @@ dependencies = [
     "pydantic>=2.8.0",
     "pydantic-settings>=2.5.0",
     "sqlalchemy>=2.0.0",
+    # 默认库是 MySQL。requirements.txt 里有 PyMySQL，这里补上，
+    # 避免只执行 `pip install -e .` 时缺驱动（CI 两种装法都会装到）。
+    "pymysql>=1.1.0",
     "structlog>=24.0.0",
     "python-dotenv>=1.0.0",
     "pyyaml>=6.0.0",

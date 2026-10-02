@@ -1,0 +1,99 @@
+# GameForge 基础 CI
+#
+# 什么时候跑：
+#   - 有人把提交推进 main
+#   - 有人打开或更新任意 Pull Request（包括还没合并的分支 L）
+#
+# 跑什么：
+#   只跑「不需要真实 LLM 密钥、不访问模型厂商、不需要 Godot 程序」的快速检查。
+#   不启动 MySQL / Redis，也不使用 GitHub Secrets。
+#
+# 两个任务互不依赖，GitHub 会并行跑：
+#   1. python-tests  Python 单元测试
+#   2. gd-guard      tools/gd-guard 的 Rust 测试
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 同一个分支上新的提交到来时，取消还在跑的旧检查，避免排队。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python 快速测试
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取出代码
+        uses: actions/checkout@v4
+
+      # 项目要求 Python 3.11–3.13。这里固定 3.12，和本地验证用的版本一致。
+      # cache: pip 会按 requirements.txt 缓存已下载的包，下次安装更快。
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          # requirements.txt 含 PyMySQL、click 等运行和测试要用的包。
+          # pyproject 的 [dev] 额外组含 pytest。两种都装，main 和分支 L 都够用。
+          pip install -r requirements.txt
+          pip install -e ".[dev]"
+          # main 的 requirements.txt 还没写 pillow / numpy，但单测会 import 它们。
+          # 分支 L 的 requirements.txt 已经包含；这里再写一次，两边都不会缺，重复安装无害。
+          pip install "pillow>=10.0.0" "numpy>=1.26"
+
+      - name: 运行快速测试
+        env:
+          # 应用启动时会建表。指向内存 SQLite，这样不用装 MySQL。
+          # 单测里凡是要验证「没设 DATABASE_URL 时回落到 MySQL」的，都会自己清掉这个变量。
+          DATABASE_URL: "sqlite:///:memory:"
+        run: |
+          # 标记在 pyproject.toml 里，main 和分支 L 都有：
+          #   slow         慢测试
+          #   integration  集成测试
+          #   e2e          端到端测试
+          # 目前几乎没有用例打了这些标记。tests/integration/ 只在分支 L 上存在
+          # （离线全链路冒烟，仍比单元测试重），main 上没有这个目录，--ignore 不存在的路径不会报错。
+          # 需要 Godot 程序、未构建的 gd-guard、本机 Docker 的用例，代码里已有 skipif，
+          # 找不到时会记为 skipped，不会让本次检查失败。
+          pytest -m "not slow and not integration and not e2e" --ignore=tests/integration
+
+  gd-guard:
+    name: gd-guard 测试
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取出代码
+        uses: actions/checkout@v4
+
+      # 安装稳定版 Rust。这是社区常用的 Action，等价于在本机安装 rustup。
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # 缓存依赖下载和编译结果。Cargo.lock 变了就重新编译，没变就直接复用。
+      - name: 缓存 Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/gd-guard/target
+          key: gd-guard-${{ runner.os }}-${{ hashFiles('tools/gd-guard/Cargo.lock') }}
+          restore-keys: |
+            gd-guard-${{ runner.os }}-
+
+      - name: 运行 cargo test
+        working-directory: tools/gd-guard
+        run: cargo test

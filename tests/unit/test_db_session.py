@@ -324,6 +324,13 @@ def test_default_database_url_uses_no_password(monkeypatch):
 
 def test_production_password_takes_precedence(monkeypatch):
     """契约：生产环境 GAMEFORGE_DB_PASSWORD 优先级最高（与 GAMEFORGE_API_KEYS 同级）。"""
+    # 必须先清掉 DATABASE_URL。它的优先级高于 GAMEFORGE_DB_PASSWORD，
+    # CI 会设置 DATABASE_URL=sqlite:///:memory: 以免真连 MySQL；
+    # 不清掉的话，这条契约测的就不是密码优先级了。断言本身不变。
+    # （分支 L 上已有同样的清理。）
+    for k in ["DATABASE_URL", "DBMY_USER", "DBMY_PASSWORD",
+              "GAMEFORGE_DB_USER", "GAMEFORGE_DB_PASSWORD"]:
+        monkeypatch.delenv(k, raising=False)
     # 开发密码 + 生产密码同时存在时，生产密码胜出
     monkeypatch.setenv("DBMY_PASSWORD", "dev_password_123")
     monkeypatch.setenv("GAMEFORGE_DB_PASSWORD", "vault_secret_xyz")
