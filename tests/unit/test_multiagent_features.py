@@ -3,6 +3,8 @@
 覆盖：Reflector 反思回环、消息总线、Debugger 委派查知识库、Tester 引擎反馈降级。
 """
 
+import os
+
 import pytest
 
 from src.agents.reflector import ReflectorAgent
@@ -49,8 +51,31 @@ def test_bus_publish_consume():
     assert latest(base, recipient="planner")["content"] == "设计有坑"
 
 
+def _bundled_knowledge_present() -> bool:
+    """知识 JSON 放在 data/ 下，而 data/ 整目录被 .gitignore。
+
+    干净检出（包括 CI）没有这些文件时，检索必然返回空列表。
+    本机如果自己放了知识库，用例照常跑，断言不放宽。
+    分支 L 已把内置知识挪到 config/knowledge/ 并纳入版本库，那里不需要这条跳过。
+    """
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    names = (
+        "data/godot_knowledge.json",
+        "data/godot_knowledge_extra.json",
+        "data/godot_knowledge_generation.json",
+    )
+    return any(os.path.isfile(os.path.join(root, name)) for name in names)
+
+
+_SKIP_NO_KNOWLEDGE = pytest.mark.skipif(
+    not _bundled_knowledge_present(),
+    reason="data/ 下的 Godot 知识 JSON 被 gitignore，干净检出没有知识库，检索结果为空",
+)
+
+
 # ---------- 第四步：Debugger 委派查知识库 ----------
 
+@_SKIP_NO_KNOWLEDGE
 def test_debugger_delegate_finds_knowledge(config):
     from src.agents.debugger import DebuggerAgent
 
@@ -61,6 +86,7 @@ def test_debugger_delegate_finds_knowledge(config):
     assert "title" in res["findings"][0]
 
 
+@_SKIP_NO_KNOWLEDGE
 def test_lookup_godot_knowledge_offline():
     hits = lookup_godot_knowledge("move_and_slide velocity godot 4")
     assert isinstance(hits, list)
