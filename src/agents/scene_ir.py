@@ -319,6 +319,7 @@ _GENRE_KEYWORDS: Dict[str, List[str]] = {
     "puzzle": ["puzzle", "解谜", "谜题", "消除", "match", "益智"],
     "runner": ["runner", "跑酷", "无尽", "endless", "run", "疾跑"],
     "tower_defense": ["tower_defense", "塔防", "tower", "防御"],
+    "auto_synth": ["auto_synth", "自动阻击", "合成变身", "材料合成", "进化合成", "自我行动"],
 }
 
 

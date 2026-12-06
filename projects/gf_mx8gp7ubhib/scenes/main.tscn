@@ -1,0 +1,260 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Texture2D" path="res://assets/gen/background.png" id="1"]
+[ext_resource type="Texture2D" path="res://assets/gen/player.png" id="2"]
+[ext_resource type="Texture2D" path="res://assets/gen/ground.png" id="3"]
+[ext_resource type="Texture2D" path="res://assets/gen/npc.png" id="4"]
+[ext_resource type="Texture2D" path="res://assets/gen/enemy.png" id="5"]
+[ext_resource type="Texture2D" path="res://assets/gen/decoration.png" id="6"]
+[ext_resource type="Texture2D" path="res://assets/gen/pickup.png" id="7"]
+
+[node name="GameScene" type="Node2D"]
+
+[node name="Background" type="ColorRect" parent="."]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -800.0
+offset_top = -450.0
+offset_right = 800.0
+offset_bottom = 450.0
+color = Color(0.5, 0.8, 1.0, 1.0)
+z_index = -100
+mouse_filter = 2
+[node name="BGArt" type="Sprite2D" parent="Background"]
+texture = ExtResource("1")
+centered = true
+z_index = -99
+position = Vector2(800.0, 450.0)
+scale = Vector2(4.7059, 4.6875)
+texture_filter = 1
+
+[node name="Camera" type="Camera2D" parent="."]
+zoom = Vector2(1.0, 1.0)
+position = Vector2(-1.07, 0.00)
+
+[node name="Light" type="DirectionalLight2D" parent="."]
+energy = 1.0
+
+[node name="Player" type="CharacterBody2D" parent="." groups=["player"]]
+position = Vector2(151.04, 0.0)
+[node name="Mesh" type="ColorRect" parent="Player"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.2, 0.4, 0.9, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Player"]
+texture = ExtResource("2")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
+
+[node name="Ground" type="StaticBody2D" parent="."]
+position = Vector2(138.56, 80.0)
+[node name="Mesh" type="ColorRect" parent="Ground"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -320.0
+offset_top = -8.0
+offset_right = 320.0
+offset_bottom = 8.0
+color = Color(0.36, 0.25, 0.15, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Ground"]
+texture = ExtResource("3")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(20.0000, 20.0000)
+texture_filter = 1
+
+[node name="NPC1" type="CharacterBody2D" parent="."]
+position = Vector2(80.96, 138.56)
+[node name="Mesh" type="ColorRect" parent="NPC1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.3, 0.7, 0.2, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="NPC1"]
+texture = ExtResource("4")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
+
+[node name="NPC2" type="CharacterBody2D" parent="."]
+position = Vector2(4.8, 160.0)
+[node name="Mesh" type="ColorRect" parent="NPC2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.3, 0.7, 0.2, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="NPC2"]
+texture = ExtResource("4")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
+
+[node name="Slime1" type="CharacterBody2D" parent="." groups=["enemy"]]
+position = Vector2(-82.88, 138.56)
+[node name="Mesh" type="ColorRect" parent="Slime1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.8, 0.15, 0.1, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Slime1"]
+texture = ExtResource("5")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
+
+[node name="Slime2" type="CharacterBody2D" parent="." groups=["enemy"]]
+position = Vector2(-139.2, 80.0)
+[node name="Mesh" type="ColorRect" parent="Slime2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.8, 0.15, 0.1, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Slime2"]
+texture = ExtResource("5")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
+
+[node name="Tree1" type="Node2D" parent="."]
+position = Vector2(-152.64, 0.0)
+[node name="Mesh" type="ColorRect" parent="Tree1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -32.0
+offset_right = 16.0
+offset_bottom = 32.0
+color = Color(0.1, 0.5, 0.1, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Tree1"]
+texture = ExtResource("6")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(2.0000, 2.0000)
+texture_filter = 1
+
+[node name="Tree2" type="Node2D" parent="."]
+position = Vector2(-144.96, -80.0)
+[node name="Mesh" type="ColorRect" parent="Tree2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -32.0
+offset_right = 16.0
+offset_bottom = 32.0
+color = Color(0.1, 0.5, 0.1, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Tree2"]
+texture = ExtResource("6")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(2.0000, 2.0000)
+texture_filter = 1
+
+[node name="Tree3" type="Node2D" parent="."]
+position = Vector2(-79.04, -138.56)
+[node name="Mesh" type="ColorRect" parent="Tree3"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -16.0
+offset_top = -32.0
+offset_right = 16.0
+offset_bottom = 32.0
+color = Color(0.1, 0.5, 0.1, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Tree3"]
+texture = ExtResource("6")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(2.0000, 2.0000)
+texture_filter = 1
+
+[node name="Heart1" type="Area2D" parent="."]
+position = Vector2(-1.92, -160.0)
+[node name="Mesh" type="ColorRect" parent="Heart1"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -8.0
+offset_top = -8.0
+offset_right = 8.0
+offset_bottom = 8.0
+color = Color(1.0, 0.85, 0.2, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Heart1"]
+texture = ExtResource("7")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
+
+[node name="Heart2" type="Area2D" parent="."]
+position = Vector2(73.92, -138.56)
+[node name="Mesh" type="ColorRect" parent="Heart2"]
+anchor_left = 0.0
+anchor_top = 0.0
+anchor_right = 0.0
+anchor_bottom = 0.0
+offset_left = -8.0
+offset_top = -8.0
+offset_right = 8.0
+offset_bottom = 8.0
+color = Color(1.0, 0.85, 0.2, 0.0)
+mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Heart2"]
+texture = ExtResource("7")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
+
+[node name="GameManager" type="Node" parent="."]

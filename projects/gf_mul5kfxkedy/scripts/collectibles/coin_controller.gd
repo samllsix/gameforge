@@ -19,3 +19,4 @@ func _on_body_entered(body: Node) -> void:
         if gm and gm.has_method("collect_coin"):
             gm.collect_coin()
         queue_free()
+        SFX.play("coin")

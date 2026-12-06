@@ -21,12 +21,11 @@ from src.agents.audio_generator import AudioGeneratorAgent
 from src.agents.code_generator import CodeGeneratorAgent
 from src.agents.debugger import DebuggerAgent
 from src.agents.game_designer import GameDesignerAgent
-from src.agents.orchestrator import OrchestratorAgent
 from src.agents.planner import PlannerAgent
-from src.agents.requirement_analyzer import RequirementAnalyzerAgent
 from src.agents.scene_generator import SceneGeneratorAgent
 from src.agents.ui_generator import UIGeneratorAgent
 from src.core import paths
+from src.core.graph.scheduler import assign_or_finish
 from src.core.memory import MemoryManager
 from src.core.recipes import RecipeStore
 from src.core.state.game_state import GameDevState, TaskStatus, TaskType
@@ -82,12 +81,10 @@ class GameDevWorkflow:
         # 本类不继承 BaseAgent，但异常兜底路径按 BaseAgent 风格使用
         # self.logger / self.log_error / self.log_action，这里补齐（否则 AttributeError）
         self.logger = logger.bind(component="workflow")
-        self.orchestrator = OrchestratorAgent(config)
         self.game_designer = GameDesignerAgent(config)
         self.planner = PlannerAgent(config)
         self.code_generator = CodeGeneratorAgent(config)
         self.scene_generator = SceneGeneratorAgent(config)
-        self.requirement_analyzer = RequirementAnalyzerAgent(config)
         # M2-02/M4-02：UI/音频专家接线。两者此前零调用方——UI 任务落进
         # code_generator 的占位分支（docs/<id>.md 假装完成），音频任务甚至
         # 从未进过任务清单。两 Agent 均为 GDM 驱动、execute(state) 入口。
@@ -141,7 +138,7 @@ class GameDevWorkflow:
         return None
 
     def _preview_meta(self, state: "GameDevState") -> Dict[str, str]:
-        """构造预览事件共用的 project_id/task_id 字典。"""
+        """构造预览/交付事件共用的 project_id/task_id/project_path 字典。"""
         pid = self._resolve_preview_project_id(state)
         tid = self._resolve_preview_task_id(state)
         out: Dict[str, str] = {}
@@ -149,6 +146,14 @@ class GameDevWorkflow:
             out["project_id"] = pid
         if tid:
             out["task_id"] = tid
+        proj_path = state.get("project_path")
+        if isinstance(proj_path, str) and proj_path:
+            out["project_path"] = proj_path
+        elif pid:
+            try:
+                out["project_path"] = str(paths.project_dir(pid))
+            except Exception:  # noqa: BLE001
+                pass
         return out
 
     async def _gd_guard_scan(self, state: GameDevState, event_callback) -> bool:
@@ -228,16 +233,13 @@ class GameDevWorkflow:
         """构建LangGraph状态图，返回编译后的可执行图"""
         workflow = StateGraph(GameDevState)
 
-        # 添加所有节点（精简为 6 个核心节点）
-        workflow.add_node("requirement_analyzer", self._requirement_analyzer_node)
+        # 图上四个生成节点 + 一个调度节点。调度不是 Agent。
         workflow.add_node("game_designer", self._game_designer_node)
         workflow.add_node("planner", self._planner_node)
         workflow.add_node("orchestrator", self._orchestrator_node)
         workflow.add_node("code_generator", self._code_generator_node)
 
-        # 入口点：需求解析 → 游戏设计
-        workflow.set_entry_point("requirement_analyzer")
-        workflow.add_edge("requirement_analyzer", "game_designer")
+        workflow.set_entry_point("game_designer")
 
         # 固定边：线性流水线段
         workflow.add_edge("game_designer", "planner")
@@ -334,21 +336,6 @@ class GameDevWorkflow:
 
     # ========== 节点实现 ==========
 
-    async def _requirement_analyzer_node(self, state: GameDevState) -> Dict[str, Any]:
-        """需求解析节点 — 将自然语言需求转化为结构化 Game Spec"""
-        try:
-            result = await self.requirement_analyzer.execute(state)
-            spec = result.get("game_spec")
-            if spec:
-                self.log_action("requirement_analyzed", {"genre": spec.get("game", {}).get("genre", "")})
-            return {
-                "game_spec": spec,
-                "current_phase": "requirement_analyzed",
-            }
-        except Exception as e:
-            self.logger.warning("requirement_analyzer_failed", error=str(e))
-            return {"current_phase": "requirement_analyzed"}
-
     async def _game_designer_node(self, state: GameDevState) -> Dict[str, Any]:
         """游戏设计节点 — 生成 Game Design Model"""
         try:
@@ -383,31 +370,114 @@ class GameDevWorkflow:
             return {"error_log": [f"Planner failed: {e}"], "current_phase": "error"}
 
     async def _code_generator_node(self, state: GameDevState) -> Dict[str, Any]:
-        """代码生成节点 — 执行完整 Pipeline：generate → review → refactor → test → fix → final_check
+        """执行当前波次。互不依赖的任务并行，结果在本节点内合并后一次返回。"""
+        from src.core.graph.scheduler import ready_tasks
 
-        内部由 CodeGeneratorAgent.run_pipeline() 协调各 Phase，
-        只返回一个汇总结果，code_generated 的合并由 reducer 自动完成。
+        limit = int((self.config.get("agents") or {}).get("max_concurrent", 4) or 4)
+        wave = ready_tasks(state, limit=limit)
+        if not wave:
+            task = self._current_task(state)
+            if task is None:
+                return {"is_complete": True, "current_phase": "workflow_complete"}
+            wave = [task]
+        if len(wave) == 1:
+            return await self._dispatch_task(state, wave[0])
+        self.log_action("task_wave", {"count": len(wave), "ids": [t.get("id") for t in wave]})
+        results = await asyncio.gather(
+            *[self._dispatch_task(state, task) for task in wave],
+            return_exceptions=True,
+        )
+        return self._merge_wave_results(state, wave, results)
 
-        M2-02/M4-02：ui/audio 任务先按类型分派给对应专家 Agent
-        （UIGeneratorAgent / AudioGeneratorAgent），产出真实产物后才标记
-        完成。此前这两类任务落到 code_generator 的非代码占位分支——
-        返回一份 docs/<id>.md 把任务标记完成，任务清单显示"完成"，
-        实际什么都没生成（"假装完成"）。
-        """
-        task = self._current_task(state)
-        task_type = (task or {}).get("type", TaskType.CODE.value)
-        if task_type == TaskType.UI.value:
-            return await self._run_specialist_task(state, task, self.ui_generator, "ui")
-        if task_type == TaskType.AUDIO.value:
-            return await self._run_specialist_task(state, task, self.audio_generator, "audio")
-        if task_type == TaskType.SCENE.value:
-            # M2-06：scene 任务归队——场景生成走图内分发，不再图外并行
-            return await self._run_scene_task(state, task)
+    async def _dispatch_task(self, state: GameDevState, task: Dict[str, Any]) -> Dict[str, Any]:
+        """跑一条任务。使用状态副本，避免并行写入同一份 dict。"""
+        local: Dict[str, Any] = dict(state)
+        local["current_task_id"] = task.get("id")
+        local["code_generated"] = dict(state.get("code_generated") or {})
+        local["task_plan"] = [dict(item) for item in (state.get("task_plan") or [])]
+        task_type = task.get("type", TaskType.CODE.value)
         try:
-            pipeline_result = await self.code_generator.run_pipeline(state)
-            return pipeline_result
-        except Exception as e:
-            return {"error_log": [f"Code generator pipeline failed: {e}"], "current_phase": "error"}
+            if task_type == TaskType.UI.value:
+                return await self._run_specialist_task(local, task, self.ui_generator, "ui")
+            if task_type == TaskType.AUDIO.value:
+                return await self._run_specialist_task(local, task, self.audio_generator, "audio")
+            if task_type == TaskType.SCENE.value:
+                return await self._run_scene_task(local, task)
+            return await self.code_generator.run_pipeline(local)
+        except Exception as exc:  # noqa: BLE001
+            self.log_error("task_wave_item_failed", {"task_id": task.get("id"), "error": str(exc)})
+            return {
+                "error_log": [f"{task.get('id')}: {exc}"],
+                "task_plan": self._mark_task_completed(local, task, status=TaskStatus.FAILED.value),
+                "current_phase": "error",
+            }
+
+    def _merge_wave_results(
+        self,
+        state: GameDevState,
+        wave: List[Dict[str, Any]],
+        results: List[Any],
+    ) -> Dict[str, Any]:
+        merged_code = dict(state.get("code_generated") or {})
+        plan = [dict(item) for item in (state.get("task_plan") or [])]
+        plan_index = {item.get("id"): index for index, item in enumerate(plan)}
+        errors: List[str] = []
+        warnings: List[str] = []
+        scene_events: List[Dict[str, Any]] = []
+        fix_history: List[Dict[str, Any]] = []
+        artifacts: List[Dict[str, Any]] = []
+        extra: Dict[str, Any] = {}
+        scene_keys = (
+            "scene_status", "scene_description", "scene_path",
+            "scene_error", "scene_compile_errors", "scene_ir",
+        )
+
+        for task, result in zip(wave, results):
+            if isinstance(result, Exception):
+                errors.append(f"{task.get('id')}: {result}")
+                index = plan_index.get(task.get("id"))
+                if index is not None:
+                    plan[index]["status"] = TaskStatus.FAILED.value
+                continue
+            merged_code.update(result.get("code_generated") or {})
+            for item in result.get("task_plan") or []:
+                index = plan_index.get(item.get("id"))
+                if index is None:
+                    continue
+                if item.get("status") != plan[index].get("status"):
+                    plan[index]["status"] = item.get("status")
+            errors.extend(result.get("error_log") or [])
+            warnings.extend(result.get("warnings") or [])
+            scene_events.extend(result.get("scene_events") or [])
+            fix_history.extend(result.get("fix_history") or [])
+            artifacts.extend(result.get("code_artifacts") or [])
+            for key in ("ui_scenes", "audio_assets"):
+                if isinstance(result.get(key), dict):
+                    bucket = extra.setdefault(key, {})
+                    bucket.update(result[key])
+            if isinstance(result.get("message_bus"), list):
+                extra.setdefault("message_bus", []).extend(result["message_bus"])
+            for key in scene_keys:
+                if key in result and result[key] is not None:
+                    extra[key] = result[key]
+
+        increment: Dict[str, Any] = {
+            "task_plan": plan,
+            "code_generated": merged_code,
+            "current_phase": "code_generated",
+        }
+        if errors:
+            increment["error_log"] = errors
+        if warnings:
+            increment["warnings"] = warnings
+        if scene_events:
+            increment["scene_events"] = scene_events
+        if fix_history:
+            increment["fix_history"] = fix_history
+        if artifacts:
+            increment["code_artifacts"] = artifacts
+        increment.update(extra)
+        return increment
 
     async def _run_scene_task(
         self, state: GameDevState, task: Dict[str, Any]
@@ -534,15 +604,9 @@ class GameDevWorkflow:
         return task_plan
 
     async def _orchestrator_node(self, state: GameDevState) -> Dict[str, Any]:
-        """编排节点 — 调度下一个任务。
-
-        M2-01：派活逻辑只保留 OrchestratorAgent 一份实现，本节点退化为
-        转发器（与其余节点同构）。此前这里另有一份
-        ``_get_all_ready_tasks`` 重复实现，``self.orchestrator`` 实例化后
-        从未被调用——两份实现漂移风险 + Agent 层空转，同时消除。
-        """
+        """调度节点。逻辑在 scheduler.assign_or_finish，这里只做异常边界。"""
         try:
-            return await self.orchestrator.execute(state)
+            return assign_or_finish(state)
         except Exception as e:
             return {"error_log": [f"Orchestrator failed: {e}"], "current_phase": "error"}
 
@@ -714,7 +778,7 @@ class GameDevWorkflow:
             self.log_error("scene_ir_persist_failed", {"error": str(e)})
 
     async def _run_scene_generation(self, state: GameDevState, event_callback):
-        """并行运行场景生成（与代码生成同时进行）"""
+        """在图内 scene 任务上生成场景。由 _run_scene_task await，不与代码生成并行。"""
         await event_callback("scene_start", {"message": "正在生成 Godot 场景..."})
         try:
             result = await self.scene_generator.execute(state)
@@ -754,6 +818,7 @@ class GameDevWorkflow:
                     "message": msg,
                     "scene_path": result.get("scene_path", ""),
                     "object_count": len(scene_desc.get("game_objects", [])) if scene_desc else 0,
+                    "scene_description": scene_desc,
                     **self._preview_meta(state),
                 })
             elif status == "skipped":
@@ -918,6 +983,7 @@ class GameDevWorkflow:
                     "object_count": len(scene_desc.get("game_objects", [])),
                     "compile_status": "headless",
                     "assets_bound": len(assets),
+                    "scene_description": scene_desc,
                     **self._preview_meta(state),
                 })
             except Exception as e:
@@ -1384,6 +1450,7 @@ class GameDevWorkflow:
                     "object_count": len(scene_desc.get("game_objects", [])),
                     "compile_status": "headless",
                     "assets_bound": len(assets),
+                    "scene_description": scene_desc,
                     **self._preview_meta(state),
                 })
             except Exception as e:
@@ -1602,6 +1669,10 @@ class GameDevWorkflow:
             "validation_result": None,
             "warnings": [],
             "message_bus": [],
+            "asset_usage": None,
+            "auto_synth_spec": None,
+            "auto_synth_art": None,
+            "project_path": None,
         }
 
     async def _post_process(self, state: GameDevState, event_callback=None):
@@ -1832,6 +1903,141 @@ class GameDevWorkflow:
         ("finalize", "_phase_finalize"),  # complete 事件 + 沙箱合并
     )
 
+    def _use_auto_synth(self, state: GameDevState) -> bool:
+        """判断是否走个人游戏助手默认主路径（prompt → GameSpec → 美术 → Godot 组装）。"""
+        env_mode = (os.getenv("GAMEFORGE_WORKFLOW_MODE") or "").strip().lower()
+        cfg = getattr(self, "config", None) or {}
+        cfg_mode = str((cfg.get("workflow") or {}).get("mode") or "").strip().lower()
+        mode = env_mode or cfg_mode
+        if mode == "legacy":
+            return False
+        if mode == "auto_synth":
+            return True
+        from src.agents.auto_synth_spec import is_auto_synth_request
+
+        pc = state.get("project_context") or {}
+        return is_auto_synth_request(str(pc.get("requirements") or ""), pc.get("genre"))
+
+    async def _run_auto_synth_pipeline(self, ctx: "_PipelineContext") -> None:
+        """个人游戏助手主路径：prompt → DeepSeek GameSpec → 美术圣经/PNG → Godot 4 工程 → headless 验证。"""
+        from src.agents.art_director import plan_auto_synth_art
+        from src.agents.auto_synth_spec import generate_auto_synth_spec
+        from src.engine.godot.auto_synth_builder import assemble_auto_synth_project
+        from src.utils.llm_client import llm_stub_enabled
+
+        state = ctx.state
+        pc = state.get("project_context") or {}
+        requirements = str(pc.get("requirements") or "")
+
+        # 1) DeepSeek 生成 GameSpec
+        await ctx.emit("phase_start", {
+            "phase": "designing",
+            "message": "DeepSeek 正在规划自动阻击与材料合成 GameSpec...",
+        })
+        spec = await asyncio.to_thread(generate_auto_synth_spec, requirements, self.config)
+        spec_dict = spec.model_dump()
+        state["auto_synth_spec"] = spec_dict
+        state["genre_match"] = {
+            "genre": "auto_synth",
+            "representative": "重生细胞 × 合成进化 (Auto Synth Fighter)",
+            "difficulty": "medium",
+        }
+        state["game_design_model"] = {
+            "game_title": spec.title,
+            "genre": "auto_synth",
+            "camera_mode": "2d_side_view",
+            "objectives": [spec.win_condition],
+            "mechanics": [
+                "主角自动索敌阻击怪潮",
+                f"材料掉落（{', '.join(m.name_zh for m in spec.materials)}）",
+                f"分阶段材料合成变身（共 {len(spec.stages)} 形态 / {len(spec.fusion_tree)} 条配方）",
+            ],
+        }
+        await ctx.emit("genre", {
+            "genre": "auto_synth",
+            "representative": "Auto Synth Fighter",
+            "difficulty": "medium",
+            "message": f"品类: 自动阻击合成 · {len(spec.stages)} 形态 / {len(spec.materials)} 种材料",
+        })
+        await ctx.emit("game_design", state["game_design_model"])
+
+        plan_tasks = [
+            {"id": "t1_spec", "title": "玩法规格与合成树", "type": "design", "status": TaskStatus.COMPLETED.value},
+            {"id": "t2_art", "title": "Dead Cells 阶段美术协议与精灵配方", "type": "art", "status": TaskStatus.IN_PROGRESS.value},
+            {"id": "t3_godot", "title": "组装 Godot 4 工程与 GDScript 运行时", "type": "scene", "status": TaskStatus.PENDING.value},
+            {"id": "t4_verify", "title": "Godot Headless 导入与冒烟校验", "type": "test", "status": TaskStatus.PENDING.value},
+        ]
+        state["task_plan"] = plan_tasks
+        await ctx.emit("task_plan", {"tasks": plan_tasks, "message": "已锁定个人助手 4 步 Godot 交付流程"})
+
+        # 2) DeepSeek 规划阶段/材料美术 Prompt + sprite_recipe
+        await ctx.emit("phase_start", {
+            "phase": "art_direction",
+            "message": "DeepSeek 正在生成各阶段形态与材料分支的 Dead Cells 美术协议...",
+        })
+        art_bundle = await asyncio.to_thread(plan_auto_synth_art, spec, self.config)
+        state["auto_synth_art"] = art_bundle
+        plan_tasks[1]["status"] = TaskStatus.COMPLETED.value
+        plan_tasks[2]["status"] = TaskStatus.IN_PROGRESS.value
+
+        # 3) 确定 Godot 工程输出目录并强制组装成功
+        cfg = self._godot_project_config(state)
+        project_path = ((cfg or {}).get("godot") or {}).get("project_path") or ""
+        if not project_path:
+            pid = self._resolve_preview_project_id(state) or f"gf_{int(_time.time())}"
+            project_path = str(paths.ensure_project_dir(pid))
+        state["project_path"] = os.path.abspath(project_path)
+
+        await ctx.emit("phase_start", {
+            "phase": "assembling",
+            "message": f"正在组装可运行的 Godot 4 工程到 {state['project_path']}...",
+        })
+        use_ai_image = not llm_stub_enabled(self.config)
+        report = await asyncio.to_thread(
+            assemble_auto_synth_project,
+            spec,
+            state["project_path"],
+            art_bundle=art_bundle,
+            use_ai_image=use_ai_image,
+            requirements=requirements,
+        )
+        if not report.get("scene_written"):
+            raise RuntimeError(f"Godot 工程组装失败: {report.get('reason', 'unknown')}")
+
+        code_files = dict(report.get("code_files") or {})
+        state["code_generated"] = code_files
+        state["auto_synth_spec"] = report.get("game_spec") or spec_dict
+        state["scene_status"] = "built"
+        state["scene_path"] = report.get("scene_path") or "res://scenes/main.tscn"
+        state["asset_usage"] = report
+        state["is_complete"] = True
+        plan_tasks[2]["status"] = TaskStatus.COMPLETED.value
+        plan_tasks[3]["status"] = TaskStatus.IN_PROGRESS.value
+
+        for rel_path, content in code_files.items():
+            await ctx.emit("code_file", {"file_path": rel_path, "content": content})
+
+        await ctx.emit("assets_bound", {
+            "mode": "auto_synth",
+            "bound": report.get("bound") or {},
+            "ui": [],
+            "scene_path": state["scene_path"],
+            "project_path": state["project_path"],
+        })
+        await ctx.emit("scene_complete", {
+            "scene_path": state["scene_path"],
+            "project_path": state["project_path"],
+            "mode": "auto_synth",
+            **self._preview_meta(state),
+        })
+
+        # 4) Godot 资源导入 + headless 验证闭环
+        await self._import_bound_assets(state)
+        await self._phase_metrics(ctx)
+        await self._phase_verify(ctx)
+        plan_tasks[3]["status"] = TaskStatus.COMPLETED.value
+        await self._phase_finalize(ctx)
+
     async def _execute(
         self,
         input_state: Dict[str, Any],
@@ -1853,14 +2059,23 @@ class GameDevWorkflow:
         )
         set_active_workflows(1)
         try:
-            for _phase_name, handler_name in self.PIPELINE_PHASES:
-                if ctx.stop:
-                    break
-                await getattr(self, handler_name)(ctx)
+            await self._phase_setup(ctx)
+            if self._use_auto_synth(ctx.state):
+                try:
+                    await self._run_auto_synth_pipeline(ctx)
+                except Exception as e:
+                    ctx.success = False
+                    if ctx.stream:
+                        await ctx.emit("error", {"message": f"Godot 工程生成失败: {str(e)}"})
+                    self._rollback_sandbox(ctx)
+                    if not ctx.stream:
+                        raise
+            else:
+                for _phase_name, handler_name in self.PIPELINE_PHASES[1:]:
+                    if ctx.stop:
+                        break
+                    await getattr(self, handler_name)(ctx)
         finally:
-            # 所有出口（含配方快速路径）都归零 gauge——历史上 run() 在
-            # 配方命中时直接 return，active_workflows 永远停在 1。
-            # 配方路径的 run 指标由 _run_recipe 自记，这里不重复计数。
             if not ctx.metrics_recorded:
                 record_workflow_run(ctx.success, _time.time() - ctx.start)
             set_active_workflows(0)
@@ -2016,15 +2231,62 @@ class GameDevWorkflow:
         await self._post_process(ctx.state, ctx.emit)
 
     async def _phase_godot(self, ctx: "_PipelineContext") -> None:
+        """先把生成素材挂进主场景，再按需做 headless 校验。"""
+        report = await self._assemble_generated_assets(ctx.state)
+        if report.get("scene_written"):
+            ctx.state["scene_status"] = "built"
+            ctx.state["scene_path"] = report.get("scene_path") or "res://scenes/main.tscn"
+            ctx.state["asset_usage"] = report
+            await ctx.emit("assets_bound", {
+                "bound": report.get("bound") or {},
+                "ui": report.get("ui") or [],
+                "scene_path": ctx.state["scene_path"],
+            })
+            self._handoff_built_project(ctx.state)
+            await self._import_bound_assets(ctx.state)
+            return
+
         status = ctx.state.get("scene_status")
         if status in (None, "pending", "skipped"):
             await self._try_godot_pipeline(ctx.state, ctx.emit)
             return
-        # 场景节点已经把 .tscn 写好时，构建阶段不再重跑。
-        # 仍要把 project.godot 和本次生成的脚本补到同一目录：
-        # gd-guard 把「有脚本但没有 project.godot」判成拦截，冒烟也要 res:// 主场景。
         if status == "built":
             self._handoff_built_project(ctx.state)
+
+    async def _assemble_generated_assets(self, state: GameDevState) -> Dict[str, Any]:
+        cfg = self._godot_project_config(state)
+        project_path = ""
+        if cfg:
+            project_path = (cfg.get("godot") or {}).get("project_path") or ""
+        if not project_path:
+            return {"scene_written": False, "reason": "no_project_path"}
+        from src.pipeline.assemble import assemble_playable
+        from src.utils.llm_client import llm_stub_enabled
+
+        use_ai = not llm_stub_enabled(self.config)
+        try:
+            return await asyncio.to_thread(
+                assemble_playable, state, project_path, use_ai=use_ai
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.log_error("assemble_failed", {"error": str(exc)})
+            state.setdefault("warnings", []).append(f"素材组装失败: {exc}")
+            return {"scene_written": False, "reason": str(exc)}
+
+    async def _import_bound_assets(self, state: GameDevState) -> None:
+        """有 Godot 时导入 PNG/WAV，否则运行时找不到贴图加载器。"""
+        cfg = self._godot_project_config(state)
+        if not cfg:
+            return
+        from src.engine.godot import GodotEditor
+        from src.engine.godot.scene_asset_wiring import ensure_texture_import
+
+        editor = GodotEditor(cfg)
+        valid, _message = editor.validate()
+        if not valid or not editor.editor_path:
+            return
+        project_path = (cfg.get("godot") or {}).get("project_path") or ""
+        await asyncio.to_thread(ensure_texture_import, project_path, editor.editor_path)
 
     def _handoff_built_project(self, state: GameDevState) -> None:
         """场景已落盘后，把工程骨架和生成脚本交到闸门与冒烟能读到的位置。"""
@@ -2063,9 +2325,32 @@ class GameDevWorkflow:
             return
         if ctx.stream:
             state = ctx.state
+            auto_spec = state.get("auto_synth_spec") or {}
+            extra_delivery = {}
+            if auto_spec:
+                proj_path = state.get("project_path") or self._preview_meta(state).get("project_path", "")
+                extra_delivery = {
+                    "mode": "auto_synth",
+                    "delivery": "godot",
+                    "project_path": proj_path,
+                    "godot_open_hint": (
+                        f"在 Godot 4 中导入 {os.path.join(proj_path, 'project.godot')}，按 F5 直接试玩。"
+                        if proj_path else "在 Godot 4 中打开工程目录的 project.godot 后按 F5 直接试玩。"
+                    ),
+                    "stages": [
+                        {"id": s.get("id"), "tier": s.get("tier"), "name_zh": s.get("name_zh"), "attack_mode": s.get("attack_mode")}
+                        for s in (auto_spec.get("stages") or [])
+                    ],
+                    "materials": [
+                        {"id": m.get("id"), "name_zh": m.get("name_zh"), "color_hex": m.get("color_hex")}
+                        for m in (auto_spec.get("materials") or [])
+                    ],
+                    "fusion_rules": len(auto_spec.get("fusion_tree") or []),
+                    "art_prompts_path": os.path.join(proj_path, "assets", "gen", "art_prompts.json") if proj_path else "",
+                }
             await ctx.emit("complete", {
                 "phase": "complete",
-                "message": "代码生成完成！",
+                "message": "Godot 工程生成完成！打开 project.godot 按 F5 运行。" if auto_spec else "代码生成完成！",
                 "files": state.get("code_generated", {}),
                 "task_count": len(state.get("task_plan", [])),
                 "fix_count": len(state.get("fix_history", [])),
@@ -2081,6 +2366,7 @@ class GameDevWorkflow:
                 },
                 "warnings": state.get("warnings", []),
                 **self._preview_meta(state),
+                **extra_delivery,
             })
         self._merge_sandbox(ctx)
 

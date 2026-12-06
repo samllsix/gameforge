@@ -51,12 +51,23 @@ def check_config(config: Dict[str, Any]) -> LLMHealthStatus:
     """检查 LLM 配置是否齐备（不实际发请求）。
 
     用途：即使 ping 失败，/health 也能告诉前端是否「根本就没配置」。
+    stub 模式视为未启用云端 LLM，避免前端显示「已配置·未连通」。
     """
+    from src.utils.llm_client import llm_stub_enabled
+
     llm_cfg = (config or {}).get("llm", {}) or {}
     base_url = llm_cfg.get("base_url", "") or ""
-    model = llm_cfg.get("default_model", "mimo-v2.5-pro") or ""
-    api_key_env = llm_cfg.get("api_key_env", "MIMO_API_KEY") or "MIMO_API_KEY"
+    model = llm_cfg.get("default_model", "deepseek-chat") or ""
+    api_key_env = llm_cfg.get("api_key_env", "DEEPSEEK_API_KEY") or "DEEPSEEK_API_KEY"
     api_key = os.getenv(api_key_env, "") or ""
+
+    if llm_stub_enabled(config):
+        return LLMHealthStatus(
+            llm_configured=False,
+            ping_error="stub",
+            model=model or "stub-model",
+            base_url="stub://offline",
+        )
 
     configured = bool(base_url and model and api_key)
     return LLMHealthStatus(
@@ -85,6 +96,9 @@ async def ping(config: Dict[str, Any], timeout: float = 5.0) -> LLMHealthStatus:
 
     status = check_config(config)
     if not status.llm_configured:
+        if status.ping_error == "stub":
+            logger.info("llm_health.stub_mode", model=status.model)
+            return status
         status.ping_error = "not_configured"
         logger.warning("llm_health.not_configured", model=status.model)
         return status

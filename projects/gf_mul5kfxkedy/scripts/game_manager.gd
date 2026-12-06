@@ -26,12 +26,14 @@ func collect_coin() -> void:
     add_score(1)
     if _coins >= _total_coins:
         game_won.emit()
+        SFX.play("coin")
 
 func take_damage(amount: int = 1) -> void:
     _health -= amount
     health_changed.emit(_health)
     if _health <= 0:
         game_over.emit()
+        SFX.play("death")
 
 # ==================== 暂停与恢复（Esc） ====================
 func toggle_pause() -> void:
@@ -45,6 +47,7 @@ func _unhandled_input(event: InputEvent) -> void:
 # ==================== 重开 ====================
 func restart() -> void:
     get_tree().paused = false
+    SFX.play("click")
     _score = 0
     _health = 3
     _coins = 0

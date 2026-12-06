@@ -135,42 +135,18 @@ class TestWorkflowFeedbackInterface:
         assert hasattr(wf, "debugger")
         assert not hasattr(wf.code_generator, "fix_code"), "fix_code 已迁往 DebuggerAgent"
 
-    def test_pipeline_delegates_to_injected_agents(self):
-        """run_pipeline 的 Phase 2-6 委托给可注入的专家 Agent。"""
+    def test_pipeline_generates_without_review_roles(self):
+        """审查/重构/测试桩/主审查已移除，干净代码不会进 Debugger。"""
         from src.agents.code_generator import CodeGeneratorAgent
 
-        class _Stub:
-            def __init__(self):
-                self.calls = []
-                self.agent_config = {}  # pipeline 读 test_generator.agent_config 的开关
-
-            async def review(self, state, artifacts):
-                self.calls.append("review")
-                return {"passed": True, "needs_refactor": False, "blocking_issues": []}
-
-            async def refactor(self, state, artifacts, review):
-                self.calls.append("refactor")
-                return artifacts
-
-            async def generate_tests(self, state, artifacts):
-                self.calls.append("tests")
-                return []
-
-            async def final_check(self, state, artifacts):
-                self.calls.append("final_check")
-                return {"passed": True, "warnings": []}
-
-            async def submit_feedback(self, state, error_log, source="pipeline"):
-                self.calls.append(f"fix:{source}")
-                return {}
-
         agent = CodeGeneratorAgent({})
-        stub = _Stub()
-        agent.reviewer = stub
-        agent.refactor_agent = stub
-        agent.test_generator = stub
-        agent.main_reviewer = stub
-        agent.debugger = stub
+        called = []
+
+        async def _submit(state, error_log, source="pipeline"):
+            called.append(source)
+            return {}
+
+        agent.debugger.submit_feedback = _submit
 
         async def _fake_generate(state, task):
             return _artifacts_stub()
@@ -184,34 +160,27 @@ class TestWorkflowFeedbackInterface:
             "game_design_model": {},
         }
         out = asyncio.run(agent.run_pipeline(state))
-        assert stub.calls == ["review", "tests", "final_check"]
-        assert out["review_result"]["passed"] is True
-        assert out["final_review_result"]["passed"] is True
+        assert called == []
+        assert "review_result" not in out
+        assert "final_review_result" not in out
+        assert out["code_generated"]["res://scripts/a.gd"] == "extends Node\n"
 
     def test_pipeline_returns_debugger_fix_not_the_pre_fix_code(self):
-        """审查失败时，交回主图的是修复后的代码和新增的一条修复记录。
+        """校验失败时，交回主图的是修复后的代码和新增的一条修复记录。
 
         fix_history 在图上是追加合并，返回值只能带本轮新增，不能带上旧历史。
         """
+        from unittest.mock import patch
+
         from src.agents.code_generator import CodeGeneratorAgent
+
+        class _Validation:
+            has_errors = True
+            errors = [{"message": "解析错误"}]
 
         class _Stub:
             def __init__(self):
-                self.agent_config = {}
                 self.seen_code = None
-
-            async def review(self, state, artifacts):
-                return {"passed": False, "needs_refactor": False, "blocking_issues": ["解析错误"]}
-
-            async def refactor(self, state, artifacts, review):
-                return artifacts
-
-            async def generate_tests(self, state, artifacts):
-                return []
-
-            async def final_check(self, state, artifacts):
-                self.final_content = artifacts[0]["content"]
-                return {"passed": True}
 
             async def submit_feedback(self, state, error_log, source="pipeline"):
                 self.seen_code = dict(state.get("code_generated") or {})
@@ -227,10 +196,6 @@ class TestWorkflowFeedbackInterface:
 
         agent = CodeGeneratorAgent({})
         stub = _Stub()
-        agent.reviewer = stub
-        agent.refactor_agent = stub
-        agent.test_generator = stub
-        agent.main_reviewer = stub
         agent.debugger = stub
 
         async def _fake_generate(state, task):
@@ -245,13 +210,14 @@ class TestWorkflowFeedbackInterface:
             "fix_attempts": 2,
             "game_design_model": {},
         }
-        out = asyncio.run(agent.run_pipeline(state))
+        with patch("src.utils.unified_validator.validate_all", return_value=_Validation()):
+            out = asyncio.run(agent.run_pipeline(state))
 
         assert "res://scripts/a.gd" in stub.seen_code
         assert out["code_generated"]["res://scripts/a.gd"] == "extends Node\n# fixed\n"
         assert out["fix_history"] == [{"source": "pipeline", "success": True}]
         assert out["fix_attempts"] == 3
-        assert stub.final_content == "extends Node\n# fixed\n"
+        assert out["warnings"]
 
 
 def _artifacts_stub():

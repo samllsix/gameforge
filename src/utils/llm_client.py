@@ -270,14 +270,15 @@ class LLMClient:
             provider_name: Provider名称（用于指标标签，如 'mimo', 'deepseek'）
         """
         llm_config = config.get("llm", {})
-        self.default_model = default_model or llm_config.get("default_model", "mimo-v2.5-pro")
+        self.default_model = default_model or llm_config.get("default_model", "deepseek-chat")
         self.provider_name = provider_name or "unknown"
-        self.base_url = provider_base_url or llm_config.get(
-            "base_url",
-            os.getenv("MIMO_BASE_URL", "https://token-plan-cn.xiaomimimo.com/v1"),
+        self.base_url = (
+            provider_base_url
+            or os.getenv("DEEPSEEK_BASE_URL", "")
+            or llm_config.get("base_url", "https://api.deepseek.com/v1")
         )
         self.api_key = provider_api_key or os.getenv(
-            llm_config.get("api_key_env", "MIMO_API_KEY"), ""
+            llm_config.get("api_key_env", "DEEPSEEK_API_KEY"), ""
         )
 
         # 重试和熔断配置
@@ -738,11 +739,16 @@ def _resolve_provider_config(config: Dict[str, Any], provider_name: Optional[str
         base_url = provider.get("base_url", "")
         api_key_env = provider.get("api_key_env", "")
         api_key = os.getenv(api_key_env, "")
+        if provider_name == "deepseek":
+            base_url = os.getenv("DEEPSEEK_BASE_URL", "") or base_url
         return base_url, api_key
 
     # 回退到默认配置（兼容旧逻辑）
-    base_url = llm_config.get("base_url", os.getenv("MIMO_BASE_URL", ""))
-    api_key = os.getenv(llm_config.get("api_key_env", "MIMO_API_KEY"), "")
+    base_url = (
+        os.getenv("DEEPSEEK_BASE_URL", "")
+        or llm_config.get("base_url", "https://api.deepseek.com/v1")
+    )
+    api_key = os.getenv(llm_config.get("api_key_env", "DEEPSEEK_API_KEY"), "")
     return base_url, api_key
 
 

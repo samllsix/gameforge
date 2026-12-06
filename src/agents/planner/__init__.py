@@ -76,7 +76,7 @@ class PlannerAgent(BaseAgent):
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(AgentType.PLANNER, config)
-        self.llm = get_llm_client(config)
+        self.llm = get_llm_client(config, provider=self.provider, model=self.model)
 
     async def execute(self, state: GameDevState, **kwargs) -> Dict[str, Any]:
         self.log_action("planner_execute")
@@ -236,10 +236,8 @@ class PlannerAgent(BaseAgent):
                 "acceptance_criteria": module.get("acceptance_criteria", f"{module_name}编译通过且功能正常"),
             })
 
-        # 添加场景构建任务（M2-06：scene 任务归队图内分发后，每条计划都必须
-        # 带一个场景任务来驱动 scene_generator——此前仅在有 scenes 字段时创建，
-        # 图外并行时代无所谓，归队后缺了它场景就永远不生成）
-        scene_task_deps = [f"task_{i+1:03d}" for i in range(len(code_modules))]
+        # 场景描述只依赖设计模型，不依赖脚本正文。
+        # 与代码、UI、音频同一波并行；贴图和脚本的正式挂载在 pipeline.assemble。
         scene_name = (scenes[0].get("scene_name", "GameScene") if scenes else "GameScene")
         tasks.append({
             "id": f"task_{len(code_modules)+1:03d}",
@@ -248,7 +246,7 @@ class PlannerAgent(BaseAgent):
             "type": TaskType.SCENE.value,
             "status": "pending",
             "priority": 2,
-            "dependencies": scene_task_deps,
+            "dependencies": [],
             "assigned_agent": "scene_generator",
             "output_files": ["scenes/scene_description.json"],
             "target_game_objects": scenes[0].get("required_objects", []) if scenes else [],

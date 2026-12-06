@@ -30,6 +30,7 @@ def test_check_config_reports_not_configured_without_env(monkeypatch):
 
 
 def test_check_config_configured_when_all_fields_present(monkeypatch):
+    monkeypatch.setenv("GAMEFORGE_LLM_STUB", "0")
     monkeypatch.setenv("MIMO_API_KEY", "sk-test")
     status = check_config({
         "llm": {
@@ -75,6 +76,40 @@ def test_to_dict_contract_has_required_fields():
     assert d["llm_configured"] is True
     assert d["ping_ok"] is True
     assert d["ping_latency_ms"] == 120.5
+
+
+def test_check_config_stub_mode_skips_live_llm(monkeypatch):
+    monkeypatch.delenv("GAMEFORGE_LLM_STUB", raising=False)
+    monkeypatch.setenv("MIMO_API_KEY", "sk-test")
+    status = check_config({
+        "llm": {
+            "stub": {"enabled": True},
+            "base_url": "https://api.example.com",
+            "default_model": "test-model",
+            "api_key_env": "MIMO_API_KEY",
+        }
+    })
+    assert status.llm_configured is False
+    assert status.ping_error == "stub"
+    assert status.base_url == "stub://offline"
+
+
+def test_ping_skipped_when_stub_enabled(monkeypatch):
+    monkeypatch.setenv("GAMEFORGE_LLM_STUB", "1")
+    monkeypatch.setenv("MIMO_API_KEY", "sk-test")
+    config = {
+        "llm": {
+            "base_url": "https://x.com",
+            "default_model": "m",
+            "api_key_env": "MIMO_API_KEY",
+        }
+    }
+    with patch("src.utils.llm_client.get_llm_client") as fake:
+        status = asyncio.run(ping(config, timeout=1))
+    assert status.llm_configured is False
+    assert status.ping_ok is None
+    assert status.ping_error == "stub"
+    fake.assert_not_called()
 
 
 def test_ping_skipped_when_not_configured(monkeypatch):

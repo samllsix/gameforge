@@ -588,7 +588,23 @@ class AIImageClient:
         if not dashscope_model:
             dashscope_model = os.getenv("DASHSCOPE_IMAGE_MODEL", "qwen-image-2.0")
         if prefer_provider is None:
-            prefer_provider = os.getenv("IMAGE_PREFER_PROVIDER", "step") or "step"
+            prefer_provider = os.getenv("IMAGE_PREFER_PROVIDER", "none") or "none"
+
+        try:
+            from src.utils.llm_client import llm_stub_enabled
+
+            if llm_stub_enabled():
+                step_api_key = ""
+                sensenova_api_key = ""
+                dashscope_api_key = ""
+        except Exception:  # noqa: BLE001
+            pass
+        if str(prefer_provider).strip().lower() in {
+            "", "none", "off", "0", "false", "no", "deepseek",
+        }:
+            step_api_key = ""
+            sensenova_api_key = ""
+            dashscope_api_key = ""
 
         self.providers: Dict[str, BaseImageProvider] = {}
 
@@ -676,6 +692,7 @@ class AIImageClient:
         genre: Optional[str] = None,
         palette_base: Optional[str] = None,
         camera: Optional[str] = None,
+        slot: Optional[str] = None,
         reference_image_paths: Optional[List[str]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
@@ -699,9 +716,14 @@ class AIImageClient:
             生成结果字典
         """
         from src.image.style import apply_art_style
-        # 全局美术风格约束：所有 AI 生图统一为类星露谷 2D 像素风
-        # （视角/调色按 scene_ir 上下文参数化，P1 见 src/image/style.py）
-        prompt = apply_art_style(prompt, genre=genre, palette_base=palette_base, camera=camera)
+        # 全局美术风格约束：所有 AI 生图统一为《重生细胞》伪像素风
+        prompt = apply_art_style(
+            prompt,
+            genre=genre,
+            palette_base=palette_base,
+            camera=camera,
+            slot=slot,
+        )
 
         # i2i：本地参考图 → data URI，经 kwargs 透传给 provider（P3）
         ref_uris = self._reference_data_uris(reference_image_paths)
@@ -721,6 +743,7 @@ class AIImageClient:
             provider_instance = self.providers[provider_name]
 
         # 尝试 AI API
+        last_ai_error = None
         if provider_instance:
             try:
                 coro = provider_instance.generate_image(
@@ -733,7 +756,9 @@ class AIImageClient:
                 result = self._run_async(coro)
                 if result.success:
                     return result.to_dict()
+                last_ai_error = result.error or f"{provider_name} returned success=False"
             except Exception as e:
+                last_ai_error = str(e)
                 print(f"[ai-image] generation failed: {e}", file=sys.stderr)
 
         # 降级到程序化生成
@@ -746,9 +771,10 @@ class AIImageClient:
 
         return {
             "success": False,
-            "error": "No image provider available",
+            "error": last_ai_error or "No image provider available",
             "prompt": prompt,
             "size": size,
+            "provider": provider_name if provider_instance else None,
         }
 
     def get_available_providers(self) -> List[str]:

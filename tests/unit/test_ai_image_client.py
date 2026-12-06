@@ -48,9 +48,9 @@ def test_style_context_reaches_funnel(tmp_path, monkeypatch):
     client = _make_client(tmp_path)
     client.generate_image("a farmer sprite", genre="platformer", palette_base="forest_green", camera="2d_side_view")
     prompt = client.providers["step"].calls[0]["prompt"]
-    assert "side view profile" in prompt
+    assert "side-scrolling" in prompt
     assert "forest green dominated color palette" in prompt
-    assert "Stardew" in prompt
+    assert "Dead Cells" in prompt
 
 
 def test_style_context_defaults_to_side_view(tmp_path, monkeypatch):
@@ -58,7 +58,7 @@ def test_style_context_defaults_to_side_view(tmp_path, monkeypatch):
     client = _make_client(tmp_path)
     client.generate_image("a coin sprite")
     prompt = client.providers["step"].calls[0]["prompt"]
-    assert "side view profile" in prompt
+    assert "side-scrolling" in prompt
     assert "top-down" not in prompt
 
 

@@ -10,7 +10,7 @@
 
 **让 AI Agent 帮你完成 Godot 游戏开发全流程 — 从需求到可运行场景**
 
-[快速开始](#快速开始) · [功能特性](#功能特性) · [系统架构](#系统架构) · [API文档](#api-文档) · [项目结构](#项目结构)
+[快速开始](#快速开始) · [功能特性](#功能特性) · [系统架构](#系统架构) · [API文档](#api-文档) · [项目结构](#项目结构) · [文档索引](docs/README.md)
 
 </div>
 
@@ -24,7 +24,7 @@ GameForge 是一个基于 **Multi-Agent 架构** 的 Godot 游戏研发 AI 工�
 
 - **Multi-Agent 协作**：5 个核心图节点 Agent + 辅助能力（场景 / UI / 音频，由图内 `code_generator` 按任务类型分发），审查、重构、测试、修复并入代码生成内部 Pipeline
 - **Godot 4.x 专用**：生成符合规范的 GDScript (`.gd`) 与场景文件 (`.tscn`)
-- **场景 IR 生成**：GameDesignModel → Scene IR → `.tscn`，与主工作流并行执行
+- **场景 IR 生成**：GameDesignModel → Scene IR → `.tscn`，在主图 `code_generator` 节点内按 scene 任务执行（见 [docs/architecture/agents.md](docs/architecture/agents.md)）
 - **Headless 编译校验**：Godot headless 模式自动校验脚本编译与场景完整性
 - **Playtest 输入回放**：声明式动作脚本驱动真实玩家操作 + 进程内抓帧，"编译通过 ≠ 可玩"
 - **VLM 视觉审查**：playtest 截图交给多模态模型按失败模式清单打分，高严重度问题触发修复闭环
@@ -55,11 +55,11 @@ GameDesigner ──▶ GameDesignModel (GDM)
 Planner ──▶ TaskPlan + asset_plan + genre_match
   │
   ▼
-Orchestrator ⇄ CodeGenerator（Pipeline 内部 Phase）
-  │              ├─ generate → review → refactor → test → fix → final_check
-  │              └─ GDScript / UI / 配置产物，reducer 自动合并
-  │
-  ├─（并行）SceneGenerator ──▶ Scene IR ──▶ .tscn
+Orchestrator ⇄ CodeGenerator（按当前任务类型分发）
+  │              ├─ code：generate → review → refactor → test → fix → final_check
+  │              ├─ scene：SceneGenerator（图内 await）
+  │              ├─ ui / audio：对应生成器
+  │              └─ 产物经 reducer 合并
   │
   ▼
 后处理闭环（非图边）
@@ -72,29 +72,24 @@ Orchestrator ⇄ CodeGenerator（Pipeline 内部 Phase）
 图节点（`src/core/graph/workflow.py`）：
 
 ```
-requirement_analyzer → game_designer → planner → orchestrator ⇄ code_generator → END
+game_designer → planner → orchestrator ⇄ code_generator → END
 ```
 
 ### 2. Agent 角色
 
+图上 7 个 Agent。`orchestrator` 节点只调用 `src/core/graph/scheduler.py`，不是 Agent。
+
 | Agent | 职责 | 说明 |
 |-------|------|------|
-| RequirementAnalyzer | 自然语言 → Game Spec (DSL) | 失败时 `_fallback_spec` |
-| GameDesigner | Spec → Game Design Model | 失败时 `_fallback_gdm` |
-| Planner | GDM → 任务计划 / 资产计划 | 品类模板打分匹配 |
-| Orchestrator | 按依赖调度 ready 任务 | 决定 continue / END |
-| CodeGenerator | GDScript + 审查/重构/测试/修复 | 内部 Pipeline Phase |
-| SceneGenerator | Scene IR → `.tscn` | 与主图并行；platformer/shooter/rpg 模板兜底 |
+| GameDesigner | 需求文本 → Game Design Model | 失败时 `_fallback_gdm` |
+| Planner | GDM → 任务计划 / 资产计划 | 有 GDM 时不调用模型 |
+| CodeGenerator | GDScript | 校验失败才交给 Debugger |
+| SceneGenerator | Scene IR → `.tscn` | 图内 scene 任务上 await |
+| Debugger | 按错误重写脚本 | gd-guard / 冒烟 / 校验 |
+| UIGenerator | UI 场景 | 按 GDM，不调用 LLM |
+| AudioGenerator | 音频资产 | 按 GDM |
 
-辅助能力（不在主图节点中，按配置触发）：
-
-| 模块 | 路径 | 说明 |
-|------|------|------|
-| AudioGenerator | `src/agents/audio_generator/` | TTS 音频资产 |
-| UIGenerator | `src/agents/ui_generator/` | UI 场景生成 |
-| ArtDirector / GenreSpecs | `src/agents/art_director.py` 等 | 美术方向与品类规格 |
-
-历史角色（code_reviewer / refactor / debugger / test_generator）已归并进 `CodeGeneratorAgent.run_pipeline()` 的 Phase，不再作为独立 LangGraph 节点。
+`ArtDirector` 不是 Agent。审查、重构、测试桩、主审查、需求解析已从执行链删除。详见 [docs/architecture/agents.md](docs/architecture/agents.md)。
 
 ### 3. Godot 引擎集成
 
@@ -140,14 +135,12 @@ requirement_analyzer → game_designer → planner → orchestrator ⇄ code_gen
 │    /api/v1/ext/compile · import · eval                       │
 ├─────────────────────────────────────────────────────────────┤
 │  【Multi-Agent 协调层】  LangGraph StateGraph               │
-│    requirement_analyzer → game_designer → planner →          │
-│    orchestrator ⇄ code_generator（+ 并行 scene_generator）   │
-│    后处理：gd-guard / headless 编译循环 / smoke / playtest   │
+│    game_designer → planner → orchestrator ⇄ code_generator     │
+│    后处理：gd-guard / headless 校验 / smoke / playtest         │
 ├─────────────────────────────────────────────────────────────┤
-│  【专业 Agent 层】  BaseAgent + 6 核心 + 辅助                │
-│    RequirementAnalyzer · GameDesigner · Planner ·            │
-│    Orchestrator · CodeGenerator (Pipeline) · SceneGenerator  │
-│    AudioGenerator · UIGenerator                              │
+│  【专业 Agent 层】  7 个 BaseAgent                            │
+│    GameDesigner · Planner · CodeGenerator · SceneGenerator   │
+│    Debugger · UIGenerator · AudioGenerator                   │
 ├─────────────────────────────────────────────────────────────┤
 │  【LLM 适配层】  多 Provider 支持                           │
 │    Mimo · DeepSeek · 智谱GLM · Kimi · SenseNova · StepFun   │
@@ -365,18 +358,17 @@ game_project/
 │   │   ├── middleware/               # 限流/并发/指标中间件
 │   │   ├── routes/                   # 扩展路由 (compile/import/eval)
 │   │   └── schemas/                  # Pydantic 请求/响应模型
-│   ├── agents/                       # 多 Agent 实现
+│   ├── agents/                       # 7 个 Agent
 │   │   ├── base.py                   # BaseAgent 抽象基类
-│   │   ├── requirement_analyzer/     # 需求解析 Agent
-│   │   ├── game_designer/            # 游戏策划 Agent
-│   │   ├── planner/                  # 规划 Agent
-│   │   ├── orchestrator/             # 编排 Agent
-│   │   ├── code_generator/           # 代码生成 + 内部 Pipeline
+│   │   ├── game_designer/            # 游戏设计
+│   │   ├── planner/                  # 规划
+│   │   ├── code_generator/           # 代码生成
 │   │   │   └── godot_templates.py    # GDScript 运行时模板
-│   │   ├── scene_generator/          # 场景生成 Agent
-│   │   ├── audio_generator/          # TTS 音频 Agent
-│   │   ├── ui_generator/             # UI 生成 Agent
-│   │   ├── art_director.py           # 美术方向
+│   │   ├── scene_generator/          # 场景生成
+│   │   ├── debugger/                 # 按错误重写脚本
+│   │   ├── audio_generator/          # 音频
+│   │   ├── ui_generator/             # UI
+│   │   ├── art_director.py           # 美术方向（不是 Agent）
 │   │   ├── genre_specs.py            # 品类规格
 │   │   ├── scene_ir.py               # 场景 IR 定义
 │   │   └── scene_templates.py        # 场景模板

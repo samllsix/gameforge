@@ -20,13 +20,13 @@ EXPECTED_GENRES = {
     "platformer", "shooter", "runner", "puzzle", "snake", "breakout",
     "flappy", "tower_defense", "rpg", "farming_sim", "survivors", "racing",
     "match3", "sokoban", "minesweeper", "merge_2048", "pong", "rhythm",
-    "clicker", "word_guess",
+    "clicker", "word_guess", "auto_synth",
 }
 
 
 def test_registry_covers_market_genres():
     assert set(GENRE_SPECS) == EXPECTED_GENRES
-    assert len(GENRE_SPECS) == 20
+    assert len(GENRE_SPECS) == 21
 
 
 def test_every_spec_is_complete():

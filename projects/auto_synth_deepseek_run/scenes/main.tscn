@@ -1,0 +1,56 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://scripts/game_manager.gd" id="1_gm"]
+[ext_resource type="Script" path="res://scripts/hero_auto_fighter.gd" id="2_hero"]
+[ext_resource type="Script" path="res://scripts/wave_spawner.gd" id="3_spawner"]
+[ext_resource type="Script" path="res://scripts/inventory_synth.gd" id="4_inv"]
+[ext_resource type="Script" path="res://scripts/fusion_controller.gd" id="5_fuse"]
+[ext_resource type="Texture2D" path="res://assets/gen/background.png" id="6_bg"]
+[ext_resource type="Texture2D" path="res://assets/gen/ground.png" id="7_ground"]
+[ext_resource type="Texture2D" path="res://assets/gen/hero_stage_1_guard.png" id="8_hero_tex"]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_hero"]
+radius = 24.0
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_gm")
+
+[node name="Background" type="Sprite2D" parent="."]
+texture_filter = 1
+position = Vector2(640, 360)
+scale = Vector2(2, 2)
+texture = ExtResource("6_bg")
+
+[node name="Ground" type="Sprite2D" parent="."]
+texture_filter = 1
+position = Vector2(640, 668)
+scale = Vector2(10, 2)
+texture = ExtResource("7_ground")
+
+[node name="Enemies" type="Node2D" parent="."]
+
+[node name="Drops" type="Node2D" parent="."]
+
+[node name="Projectiles" type="Node2D" parent="."]
+
+[node name="Hero" type="CharacterBody2D" parent="."]
+position = Vector2(640, 420)
+script = ExtResource("2_hero")
+
+[node name="Sprite2D" type="Sprite2D" parent="Hero"]
+texture_filter = 1
+texture = ExtResource("8_hero_tex")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Hero"]
+shape = SubResource("CircleShape2D_hero")
+
+[node name="WaveSpawner" type="Node2D" parent="."]
+script = ExtResource("3_spawner")
+
+[node name="InventorySynth" type="Node" parent="."]
+script = ExtResource("4_inv")
+
+[node name="FusionController" type="Node" parent="."]
+script = ExtResource("5_fuse")
+
+[node name="HUD" type="CanvasLayer" parent="."]

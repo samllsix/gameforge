@@ -104,22 +104,15 @@ class TaskType(str, Enum):
 class AgentType(str, Enum):
     """Agent类型枚举
 
-    M2-03 接生（期二·项3）：review/refactor/test/final_check/fix 五个角色
-    从 CodeGeneratorAgent 内部折叠方法独立成 Agent，恢复 README 描述的
-    团队形态（config.yaml 的 llm.models 段早已为它们预留）。
+    保留仍会产出设计、计划、代码、场景或修复的角色。
+    需求解析、编排、审查、重构、测试桩、主审查不再是 Agent。
     """
 
-    ORCHESTRATOR = "orchestrator"
     PLANNER = "planner"
     GAME_DESIGNER = "game_designer"
     CODE_GENERATOR = "code_generator"
     SCENE_GENERATOR = "scene_generator"
-    REQUIREMENT_ANALYZER = "requirement_analyzer"
-    CODE_REVIEWER = "code_reviewer"
-    REFACTOR = "refactor"
-    TEST_GENERATOR = "test_generator"
     DEBUGGER = "debugger"
-    MAIN_REVIEWER = "main_reviewer"
 
 
 class Task(BaseModel):
@@ -276,6 +269,14 @@ class GameDevState(TypedDict):
 
     # UI 场景 — reducer: 字典合并
     ui_scenes: Annotated[Dict[str, Any], merge_dicts]
+
+    # 组装阶段写回：哪些生成素材被 main.tscn 引用
+    asset_usage: Optional[Dict[str, Any]]
+
+    # Auto Synth Fighter 主路径产物
+    auto_synth_spec: Optional[Dict[str, Any]]
+    auto_synth_art: Optional[Dict[str, Any]]
+    project_path: Optional[str]
 
 
 class ProjectContext(BaseModel):

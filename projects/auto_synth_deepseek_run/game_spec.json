@@ -1,0 +1,395 @@
+{
+  "title": "地牢守卫：毒铁进化",
+  "theme": "dungeon_alchemy",
+  "genre": "auto_synth",
+  "palette_base": "dark_purple",
+  "requirements": "用毒液和锈铁合成的地牢守卫，自动砍怪升级，不同材料进化出不同形态",
+  "hero": {
+    "name": "地牢守卫",
+    "base_attack_mode": "melee",
+    "initial_stage_id": "stage_1_guard",
+    "move_speed": 180.0
+  },
+  "materials": [
+    {
+      "id": "toxic_slime",
+      "name_zh": "毒液粘液",
+      "color_hex": "#39ff14",
+      "accent_hex": "#b7ff7a",
+      "icon_shape": "vial",
+      "drop_weight": 1.0,
+      "description": "腐蚀性绿色粘液，散发刺鼻毒气。",
+      "texture": "res://assets/gen/material_toxic_slime.png"
+    },
+    {
+      "id": "rusty_iron",
+      "name_zh": "锈蚀铁块",
+      "color_hex": "#b87333",
+      "accent_hex": "#e6a15c",
+      "icon_shape": "gear",
+      "drop_weight": 1.0,
+      "description": "布满红锈的沉重铁块，边缘锋利。",
+      "texture": "res://assets/gen/material_rusty_iron.png"
+    },
+    {
+      "id": "cursed_bone",
+      "name_zh": "诅咒之骨",
+      "color_hex": "#e0e0e0",
+      "accent_hex": "#9b59b6",
+      "icon_shape": "skull",
+      "drop_weight": 0.8,
+      "description": "泛着幽紫光芒的骸骨，蕴含亡灵之力。",
+      "texture": "res://assets/gen/material_cursed_bone.png"
+    }
+  ],
+  "stages": [
+    {
+      "id": "stage_1_guard",
+      "tier": 1,
+      "name_zh": "地牢守卫",
+      "attack_mode": "melee",
+      "damage": 18.0,
+      "attack_range": 95.0,
+      "attack_cooldown": 0.75,
+      "max_hp": 120.0,
+      "move_speed": 185.0,
+      "scale": 1.0,
+      "art_prompt": "Dead Cells style, a dungeon guard in tattered leather armor, holding a rusty short sword, standing in a dark dungeon corridor, warm orange rim light, neon green toxic glow from cracks, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "prisoner",
+        "primary_hex": "#6a5a44",
+        "secondary_hex": "#3b3248",
+        "shadow_hex": "#191224",
+        "rim_hex": "#ff8c2b",
+        "accent_hex": "#39ff14",
+        "weapon": "sword",
+        "aura": "none",
+        "stage_tier": 1
+      },
+      "texture": "res://assets/gen/hero_stage_1_guard.png"
+    },
+    {
+      "id": "stage_2_venom",
+      "tier": 2,
+      "name_zh": "毒液守卫",
+      "attack_mode": "melee",
+      "damage": 28.0,
+      "attack_range": 100.0,
+      "attack_cooldown": 0.65,
+      "max_hp": 160.0,
+      "move_speed": 190.0,
+      "scale": 1.15,
+      "art_prompt": "Dead Cells style, a venomous dungeon guard with dripping green toxic slime armor, holding a glowing toxic blade, toxic green aura, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "venom",
+        "primary_hex": "#2e5e2e",
+        "secondary_hex": "#1a3a1a",
+        "shadow_hex": "#0d1f0d",
+        "rim_hex": "#ff8c2b",
+        "accent_hex": "#39ff14",
+        "weapon": "toxic_blade",
+        "aura": "toxic",
+        "stage_tier": 2
+      },
+      "texture": "res://assets/gen/hero_stage_2_venom.png"
+    },
+    {
+      "id": "stage_2_ironclad",
+      "tier": 2,
+      "name_zh": "铁甲守卫",
+      "attack_mode": "shield",
+      "damage": 22.0,
+      "attack_range": 90.0,
+      "attack_cooldown": 0.9,
+      "max_hp": 220.0,
+      "move_speed": 170.0,
+      "scale": 1.2,
+      "art_prompt": "Dead Cells style, an ironclad dungeon guard in heavy rusty iron armor, holding a massive shield-hammer, metallic gray and rust orange, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "ironclad",
+        "primary_hex": "#8b5a2b",
+        "secondary_hex": "#4a3a2a",
+        "shadow_hex": "#1f1a14",
+        "rim_hex": "#ff8c2b",
+        "accent_hex": "#e6a15c",
+        "weapon": "shield_hammer",
+        "aura": "none",
+        "stage_tier": 2
+      },
+      "texture": "res://assets/gen/hero_stage_2_ironclad.png"
+    },
+    {
+      "id": "stage_2_reaper",
+      "tier": 2,
+      "name_zh": "骸骨收割者",
+      "attack_mode": "melee",
+      "damage": 32.0,
+      "attack_range": 110.0,
+      "attack_cooldown": 0.7,
+      "max_hp": 140.0,
+      "move_speed": 200.0,
+      "scale": 1.1,
+      "art_prompt": "Dead Cells style, a skeletal reaper dungeon guard with bone armor and a cursed scythe, purple necrotic aura, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "reaper",
+        "primary_hex": "#d0d0d0",
+        "secondary_hex": "#6a4a7a",
+        "shadow_hex": "#2a1a3a",
+        "rim_hex": "#ff8c2b",
+        "accent_hex": "#9b59b6",
+        "weapon": "scythe",
+        "aura": "violet",
+        "stage_tier": 2
+      },
+      "texture": "res://assets/gen/hero_stage_2_reaper.png"
+    },
+    {
+      "id": "stage_3_venom_iron",
+      "tier": 3,
+      "name_zh": "毒铁暴君",
+      "attack_mode": "melee",
+      "damage": 48.0,
+      "attack_range": 120.0,
+      "attack_cooldown": 0.55,
+      "max_hp": 300.0,
+      "move_speed": 180.0,
+      "scale": 1.5,
+      "art_prompt": "Dead Cells style, a massive venom-iron tyrant guard with toxic green and rusty iron fused armor, holding a giant toxic greataxe, dual aura of toxic green and rust orange, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "juggernaut",
+        "primary_hex": "#4a6b2a",
+        "secondary_hex": "#8b5a2b",
+        "shadow_hex": "#1f1a14",
+        "rim_hex": "#ff8c2b",
+        "accent_hex": "#39ff14",
+        "weapon": "greataxe",
+        "aura": "dual",
+        "stage_tier": 3
+      },
+      "texture": "res://assets/gen/hero_stage_3_venom_iron.png"
+    },
+    {
+      "id": "stage_3_venom_bone",
+      "tier": 3,
+      "name_zh": "毒骨君主",
+      "attack_mode": "ranged",
+      "damage": 40.0,
+      "attack_range": 200.0,
+      "attack_cooldown": 0.8,
+      "max_hp": 250.0,
+      "move_speed": 190.0,
+      "scale": 1.4,
+      "art_prompt": "Dead Cells style, a venom-bone sovereign guard with toxic green bone armor and a staff of venomous bone, toxic green and purple dual aura, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "sovereign",
+        "primary_hex": "#2e5e2e",
+        "secondary_hex": "#6a4a7a",
+        "shadow_hex": "#1a0d1f",
+        "rim_hex": "#ff8c2b",
+        "accent_hex": "#39ff14",
+        "weapon": "staff",
+        "aura": "dual",
+        "stage_tier": 3
+      },
+      "texture": "res://assets/gen/hero_stage_3_venom_bone.png"
+    },
+    {
+      "id": "stage_3_iron_bone",
+      "tier": 3,
+      "name_zh": "铁骨战神",
+      "attack_mode": "shield",
+      "damage": 35.0,
+      "attack_range": 100.0,
+      "attack_cooldown": 1.0,
+      "max_hp": 400.0,
+      "move_speed": 160.0,
+      "scale": 1.6,
+      "art_prompt": "Dead Cells style, an iron-bone juggernaut guard with rusty iron and bone fused armor, holding a massive shield-hammer, metallic gray and bone white with purple glow, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "golem",
+        "primary_hex": "#8b5a2b",
+        "secondary_hex": "#d0d0d0",
+        "shadow_hex": "#1f1a14",
+        "rim_hex": "#ff8c2b",
+        "accent_hex": "#9b59b6",
+        "weapon": "shield_hammer",
+        "aura": "violet",
+        "stage_tier": 3
+      },
+      "texture": "res://assets/gen/hero_stage_3_iron_bone.png"
+    }
+  ],
+  "fusion_tree": [
+    {
+      "from_stage": "stage_1_guard",
+      "materials": [
+        "toxic_slime"
+      ],
+      "to_stage": "stage_2_venom",
+      "name_zh": "毒液灌注",
+      "description": "毒液粘液渗入铠甲，武器变为毒刃，获得毒性光环。"
+    },
+    {
+      "from_stage": "stage_1_guard",
+      "materials": [
+        "rusty_iron"
+      ],
+      "to_stage": "stage_2_ironclad",
+      "name_zh": "锈铁重铸",
+      "description": "锈铁融入身体，铠甲加厚，武器变为盾锤，防御力大增。"
+    },
+    {
+      "from_stage": "stage_1_guard",
+      "materials": [
+        "cursed_bone"
+      ],
+      "to_stage": "stage_2_reaper",
+      "name_zh": "骸骨诅咒",
+      "description": "诅咒之骨与守卫融合，化为骸骨收割者，手持巨镰，散发紫光。"
+    },
+    {
+      "from_stage": "stage_2_venom",
+      "materials": [
+        "rusty_iron"
+      ],
+      "to_stage": "stage_3_venom_iron",
+      "name_zh": "毒铁融合",
+      "description": "毒液与锈铁在体内融合，体型暴涨，武器变为巨型毒斧，双色光环。"
+    },
+    {
+      "from_stage": "stage_2_venom",
+      "materials": [
+        "cursed_bone"
+      ],
+      "to_stage": "stage_3_venom_bone",
+      "name_zh": "毒骨共生",
+      "description": "毒液侵蚀骸骨，化为毒骨君主，手持毒骨法杖，远程喷射毒弹。"
+    },
+    {
+      "from_stage": "stage_2_ironclad",
+      "materials": [
+        "cursed_bone"
+      ],
+      "to_stage": "stage_3_iron_bone",
+      "name_zh": "铁骨同盟",
+      "description": "锈铁与骸骨结合，化为铁骨战神，体型巨大，盾锤更具毁灭性。"
+    }
+  ],
+  "enemies": [
+    {
+      "id": "enemy_slime",
+      "name_zh": "毒液史莱姆",
+      "hp": 45.0,
+      "speed": 90.0,
+      "damage": 10.0,
+      "drop_material": "toxic_slime",
+      "art_prompt": "Dead Cells style, a green toxic slime monster with bubbling surface, glowing green core, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "slime",
+        "primary_hex": "#2e5e2e",
+        "secondary_hex": "#1a3a1a",
+        "shadow_hex": "#0d1f0d",
+        "rim_hex": "#ff5a36",
+        "accent_hex": "#39ff14",
+        "weapon": "claws",
+        "aura": "toxic",
+        "stage_tier": 1
+      },
+      "texture": "res://assets/gen/enemy_enemy_slime.png"
+    },
+    {
+      "id": "enemy_rust_beast",
+      "name_zh": "锈蚀野兽",
+      "hp": 70.0,
+      "speed": 110.0,
+      "damage": 15.0,
+      "drop_material": "rusty_iron",
+      "art_prompt": "Dead Cells style, a rusty iron beast with jagged metal plates and glowing orange eyes, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "beast",
+        "primary_hex": "#8b5a2b",
+        "secondary_hex": "#4a3a2a",
+        "shadow_hex": "#1f1a14",
+        "rim_hex": "#ff5a36",
+        "accent_hex": "#e6a15c",
+        "weapon": "claws",
+        "aura": "none",
+        "stage_tier": 1
+      },
+      "texture": "res://assets/gen/enemy_enemy_rust_beast.png"
+    },
+    {
+      "id": "enemy_skeleton",
+      "name_zh": "诅咒骷髅",
+      "hp": 60.0,
+      "speed": 100.0,
+      "damage": 12.0,
+      "drop_material": "cursed_bone",
+      "art_prompt": "Dead Cells style, a cursed skeleton warrior with purple glowing eyes and bone sword, warm orange rim light, pure black background, 2D side view, detailed pixel art",
+      "sprite_recipe": {
+        "silhouette": "skeleton",
+        "primary_hex": "#d0d0d0",
+        "secondary_hex": "#6a4a7a",
+        "shadow_hex": "#2a1a3a",
+        "rim_hex": "#ff5a36",
+        "accent_hex": "#9b59b6",
+        "weapon": "sword",
+        "aura": "violet",
+        "stage_tier": 1
+      },
+      "texture": "res://assets/gen/enemy_enemy_skeleton.png"
+    }
+  ],
+  "waves": [
+    {
+      "wave": 1,
+      "count": 6,
+      "spawn_interval": 1.6,
+      "enemy_ids": [
+        "enemy_slime"
+      ],
+      "hp_scale": 1.0
+    },
+    {
+      "wave": 2,
+      "count": 8,
+      "spawn_interval": 1.4,
+      "enemy_ids": [
+        "enemy_slime",
+        "enemy_rust_beast"
+      ],
+      "hp_scale": 1.2
+    },
+    {
+      "wave": 3,
+      "count": 10,
+      "spawn_interval": 1.2,
+      "enemy_ids": [
+        "enemy_slime",
+        "enemy_rust_beast",
+        "enemy_skeleton"
+      ],
+      "hp_scale": 1.5
+    }
+  ],
+  "win_condition": "击退全部怪潮波次",
+  "lose_condition": "主角生命值归零",
+  "assets": {
+    "hero_stage_1_guard": "res://assets/gen/hero_stage_1_guard.png",
+    "hero_stage_2_venom": "res://assets/gen/hero_stage_2_venom.png",
+    "hero_stage_2_ironclad": "res://assets/gen/hero_stage_2_ironclad.png",
+    "hero_stage_2_reaper": "res://assets/gen/hero_stage_2_reaper.png",
+    "hero_stage_3_venom_iron": "res://assets/gen/hero_stage_3_venom_iron.png",
+    "hero_stage_3_venom_bone": "res://assets/gen/hero_stage_3_venom_bone.png",
+    "hero_stage_3_iron_bone": "res://assets/gen/hero_stage_3_iron_bone.png",
+    "material_toxic_slime": "res://assets/gen/material_toxic_slime.png",
+    "material_rusty_iron": "res://assets/gen/material_rusty_iron.png",
+    "material_cursed_bone": "res://assets/gen/material_cursed_bone.png",
+    "enemy_enemy_slime": "res://assets/gen/enemy_enemy_slime.png",
+    "enemy_enemy_rust_beast": "res://assets/gen/enemy_enemy_rust_beast.png",
+    "enemy_enemy_skeleton": "res://assets/gen/enemy_enemy_skeleton.png",
+    "fx_synth": "res://assets/gen/fx_synth.png",
+    "background": "res://assets/gen/background.png",
+    "ground": "res://assets/gen/ground.png"
+  }
+}

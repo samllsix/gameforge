@@ -23,7 +23,7 @@ import structlog
 logger = structlog.get_logger()
 
 # ── 美术模型设定（prompt 模板）────────────────────────────────
-# 注意：全局 Stardew 像素风由 src/image/style.apply_art_style 自动追加，
+# 注意：全局 Dead Cells 伪像素风由 src/image/style.apply_art_style 自动追加，
 # 这里只写「角色动作」约束，避免风格词重复。
 
 ANIM_PROMPTS: Dict[str, Dict[str, Any]] = {
@@ -31,10 +31,11 @@ ANIM_PROMPTS: Dict[str, Dict[str, Any]] = {
         "frames": 2,
         "fps": 4,
         "prompt": (
-            "2-frame idle animation sprite sheet, horizontal strip, "
+            "2 to 4 keyframes idle animation sprite sheet, horizontal strip, "
             "same character standing still with subtle breathing, "
-            "side view full body, equal frame size, "
-            "character centered in each frame, plain solid background, "
+            "3/4 side view full body, equal frame size, "
+            "identical proportions clothing and colors, "
+            "character centered in each frame, isolated on solid pure black background, "
             "no text, no UI, no motion blur"
         ),
         "size": [1024, 256],  # 2 帧 × 512
@@ -43,11 +44,11 @@ ANIM_PROMPTS: Dict[str, Dict[str, Any]] = {
         "frames": 4,
         "fps": 10,
         "prompt": (
-            "4-frame run cycle sprite sheet, horizontal strip, "
-            "same character running side view, full body, "
+            "3 to 4 keyframes run cycle sprite sheet, horizontal strip, "
+            "same character running 3/4 side view, full body, "
             "contact / down / pass / up poses, equal frame size, "
-            "consistent colors and proportions across frames, "
-            "character centered in each frame, plain solid background, "
+            "identical proportions clothing and colors, "
+            "character centered in each frame, isolated on solid pure black background, "
             "no text, no UI, no motion blur"
         ),
         "size": [1024, 256],  # 4 帧 × 256 — 若 API 只回方形，切帧逻辑会自适应
@@ -56,10 +57,11 @@ ANIM_PROMPTS: Dict[str, Dict[str, Any]] = {
         "frames": 2,
         "fps": 6,
         "prompt": (
-            "2-frame jump animation sprite sheet, horizontal strip, "
-            "same character side view full body, "
+            "2 to 4 keyframes jump animation sprite sheet, horizontal strip, "
+            "same character 3/4 side view full body, "
             "frame1 crouch prepare, frame2 airborne leap, "
-            "equal frame size, plain solid background, no text"
+            "identical proportions clothing and colors, "
+            "equal frame size, isolated on solid pure black background, no text"
         ),
         "size": [1024, 256],
     },
@@ -224,7 +226,9 @@ def _generate_ai_strip(
             f"2D platformer character, side-scrolling pose, "
             f"pixel art game asset for Godot"
         )
-        result = client.generate_image(prompt=prompt, size=list(spec["size"]))
+        result = client.generate_image(
+            prompt=prompt, size=list(spec["size"]), slot="sprite_sheet"
+        )
         src = result.get("image_path") or result.get("png_path") or result.get("filepath")
         if not result.get("success") or not src or not os.path.isfile(src):
             logger.warning("character_anim.ai_failed", anim=anim, result=str(result)[:160])

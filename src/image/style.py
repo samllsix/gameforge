@@ -1,53 +1,54 @@
 """GameForge - 全局美术风格约束
 
-所有图像生成（AI 与程序化）统一经过这里拼接风格约束，
-保证产出的美术资源风格一致：类星露谷（Stardew Valley）的 2D 像素风。
-
-P1（ART_QUALITY_PLAN.md）：视角 / 调色 / 主题形容词从"一条写死的全局串"
-改为按调用方上下文参数化（apply_art_style 的 genre / palette_base / camera）：
-
-- camera：相机视角由 scene_ir.camera.mode 决定。此前写死 top-down view，
-  而主力品类 platformer 是横版侧视——top-down 会让角色呈 45° 俯视，
-  与碰撞体/物理观感脱节（天花板 3）。
-- palette_base：调色倾向由主题包决定，与后处理像素量化（pixel_pipeline）
-  使用同一套 palette_base 解析。此前只有后处理端用它，生成端没用上，
-  模型出图可能给出与主题冲突的配色，只能靠 harmonize 事后兜底（天花板 2）。
-- genre：camera 缺省时按品类推断相机（platformer/runner → 侧视，
-  shooter/tower_defense/rpg → top-down）。
-
-保留的共性层：像素风底座（Stardew 标记 + 16-bit + 硬边无抗锯齿 +
-纯色背景），保证同一项目的素材是"同一个游戏"；
-cozy farming-game aesthetic 这类主题形容词不再全局写死
-（它和 space_night / neon_city / graveyard 等主题包直接打架）。
+所有图像生成（AI 与程序化漏斗）统一经过这里拼接风格约束。
+前提限制：config/prompts/art_bible_dead_cells.txt
+《重生细胞》(Dead Cells) 现代伪像素风，拒绝星露谷式柔和平涂。
 """
 
-# 风格标记：apply_art_style 用它做幂等判断，避免重复拼接
-_STYLE_MARKER = "Stardew"
+from __future__ import annotations
 
-# 共性层：所有素材共享的"像素风"底座（视角/调色已参数化，见 apply_art_style）
-GAMEFORGE_ART_STYLE = (
-    "Stardew Valley inspired 2D pixel art style, "
-    "16-bit retro game aesthetic, "
-    "crisp clean pixel edges with no anti-aliasing blur, "
-    "soft natural shading, "
-    "game asset on plain solid background"
+from functools import lru_cache
+from pathlib import Path
+
+# 风格标记：apply_art_style 用它做幂等判断，避免重复拼接
+_STYLE_MARKER = "Dead Cells"
+
+_BIBLE_PATH = (
+    Path(__file__).resolve().parents[2] / "config" / "prompts" / "art_bible_dead_cells.txt"
 )
 
-# 相机视角 → prompt 短语（键与 SceneIR.CameraIR.mode 对齐，附常见别名）
+# 共性层：渲染、材质、光影（构图按 slot 追加）
+GAMEFORGE_ART_STYLE = (
+    "Dead Cells art style, high-end modern pixel art, "
+    "3D-rendered-to-2D pixel painterly, chunky blocky brushstrokes with crisp stair-step pixel edges, "
+    "torn tattered cloak with holes folds fiber grain and bright lit edges, "
+    "pitted scratched riveted dark iron or rusted shackles with blocky specular highlights, "
+    "dusky purple-gray skin with hard light-dark breaks, "
+    "jagged nicked weapons with blade-edge gleam, "
+    "pure black backdrop, dark purple-gray indigo and aged iron-brown shadows, "
+    "sharp warm orange amber-gold rim light, cyan toxic-green magenta neon point lights, "
+    "cold dark base plus warm neon highlight contrast"
+)
+
+GAMEFORGE_ART_NEGATIVE = (
+    "no photorealism, no smooth 3D render, no flat vector, no 8-bit NES pixels, "
+    "no glossy 3D plastic, no chibi, no cropped limbs, no busy background, "
+    "no UI, no HUD, no text, no watermark, no blur"
+)
+
+# 相机视角 → prompt 短语（键与 SceneIR.CameraIR.mode 对齐）
 _CAMERA_PHRASES: dict[str, str] = {
-    "2d_side_view": "side view profile",
-    "side": "side view profile",
-    "side_view": "side view profile",
+    "2d_side_view": "2D side-scrolling side view or 3/4 side view",
+    "side": "2D side-scrolling side view or 3/4 side view",
+    "side_view": "2D side-scrolling side view or 3/4 side view",
     "top_down": "top-down view",
     "isometric": "isometric view",
     "3d_third_person": "3d third-person view",
     "3d_first_person": "3d first-person view",
 }
 
-# 相机缺省值：与 CameraIR 默认一致（2d_side_view，主力品类 platformer 横版侧视）
 _DEFAULT_CAMERA = "2d_side_view"
 
-# 品类 → 相机模式（camera 参数缺省时的推断表；与 genre_specs 的镜头定位对齐）
 _GENRE_CAMERA: dict[str, str] = {
     "platformer": "2d_side_view",
     "runner": "2d_side_view",
@@ -58,25 +59,96 @@ _GENRE_CAMERA: dict[str, str] = {
     "farming_sim": "top_down",
 }
 
-# palette_base → prompt 短语（与 genre_fusion.THEME_PACKS / pixel_pipeline
-# 的调色板同源；AI 出图端此前后置缺失，P1 补上）
 _PALETTE_PHRASES: dict[str, str] = {
-    "forest_green": "forest green dominated color palette",
-    "space_black": "deep space black palette with sparse bright highlights",
-    "neon_purple": "neon purple and cyan color palette",
-    "lava_red": "lava red and ember orange color palette",
-    "warm_beige": "warm beige and tan color palette",
-    "sky_blue": "sky blue and white color palette",
-    "default": "limited retro color palette",
+    "forest_green": "forest green dominated color palette with dark purple-gray shadows and warm orange rim light",
+    "space_black": "deep space black palette with sparse cyan and warm orange highlights",
+    "neon_purple": "neon purple and cyan color palette against charcoal black",
+    "lava_red": "lava red and ember orange color palette against charcoal",
+    "warm_beige": "aged brass and warm beige accents against dark indigo",
+    "sky_blue": "cold cyan shafts against deep indigo shadows",
+    "default": "dark purple-gray indigo iron-brown shadows with sharp warm orange amber-gold rim light and cyan toxic-green magenta accents",
 }
 
-# palette_base 缺省时的调色短语。旧行为的 "warm limited color palette" 去掉
-# warm——它和深空/霓虹/墓地等主题打架，是全串最刺眼的一处调性矛盾。
-_DEFAULT_PALETTE_PHRASE = "limited color palette"
+_DEFAULT_PALETTE_PHRASE = (
+    "dark purple-gray indigo iron-brown shadows with sharp warm orange amber-gold rim light "
+    "and cyan toxic-green magenta accents"
+)
+
+_CHARACTER_SLOTS = frozenset({"player", "enemy", "npc", "boss"})
+_PROP_SLOTS = frozenset({
+    "pickup", "icon", "decoration", "part_head", "part_torso", "part_weapon",
+})
+_SCENE_SLOTS = frozenset({"background"})
+_TILE_SLOTS = frozenset({"ground", "platform"})
+
+_SLOT_PHRASES: dict[str, str] = {
+    "player": (
+        "3:4 or 1:1 character sprite, full body 3/4 side view or strict side view, "
+        "crouching combat or alert pose, all limbs and weapons in frame, "
+        "isolated on solid pure black background, plenty of margin"
+    ),
+    "enemy": (
+        "3:4 or 1:1 monster sprite, full body 3/4 side view, tense combat pose, "
+        "all limbs in frame, isolated on solid pure black background, plenty of margin"
+    ),
+    "npc": (
+        "3:4 or 1:1 character sprite, full body 3/4 side view idle, "
+        "isolated on solid pure black background, plenty of margin"
+    ),
+    "boss": (
+        "3:4 or 1:1 boss monster sprite, full body threatening attack pose, "
+        "isolated on solid pure black background, plenty of margin"
+    ),
+    "pickup": (
+        "1:1 single collectible object centered, 60-70% of frame, "
+        "30-45 degree view, isolated on solid pure black background, generous margin"
+    ),
+    "icon": (
+        "1:1 skill or item icon, single object centered, 60-70% of frame, "
+        "isolated on solid pure black background, generous margin for UI cutout"
+    ),
+    "decoration": (
+        "1:1 single dungeon prop, centered, isolated on solid pure black background"
+    ),
+    "part_head": (
+        "1:1 isolated head only, 3/4 side view, isolated on solid pure black background"
+    ),
+    "part_torso": (
+        "1:1 isolated torso and arms only, 3/4 side view, isolated on solid pure black background"
+    ),
+    "part_weapon": (
+        "1:1 single weapon, 30-45 degree view, centered 60-70% of frame, "
+        "isolated on solid pure black background"
+    ),
+    "background": (
+        "16:9 2D side-scrolling platformer environment slice, three depth layers: "
+        "dark silhouette foreground (chains, debris), readable midground platforms and props, "
+        "low-contrast foggy background with volumetric light shafts"
+    ),
+    "ground": (
+        "side-view platformer ground tile, weathered cracked stone or wood, "
+        "dungeon aging, readable top edge for footing"
+    ),
+    "platform": (
+        "side-view floating platform tile, weathered material, readable silhouette"
+    ),
+    "sprite_sheet": (
+        "3 to 4 keyframes in one sprite sheet, equal frame size, "
+        "identical proportions clothing and colors, isolated on solid pure black background"
+    ),
+}
+
+
+@lru_cache(maxsize=1)
+def load_art_bible() -> str:
+    """读取《重生细胞》美术资源生成协议全文。"""
+    try:
+        return _BIBLE_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return GAMEFORGE_ART_STYLE
 
 
 def _resolve_camera_phrase(camera: str | None, genre: str | None) -> str:
-    """视角短语：camera 显式指定优先，否则按品类推断，再不然用默认侧视。"""
     key = (camera or "").strip().lower()
     if not key and genre:
         key = _GENRE_CAMERA.get(genre.strip().lower(), "")
@@ -85,22 +157,41 @@ def _resolve_camera_phrase(camera: str | None, genre: str | None) -> str:
     return _CAMERA_PHRASES.get(key, _CAMERA_PHRASES[_DEFAULT_CAMERA])
 
 
+def _resolve_slot_phrase(slot: str | None, prompt: str) -> str:
+    key = (slot or "").strip().lower()
+    text = (prompt or "").lower()
+    if key in _SLOT_PHRASES:
+        return _SLOT_PHRASES[key]
+    if any(w in text for w in ("sprite sheet", "spritesheet", "animation", "keyframes", "序列帧", "动作帧")):
+        return _SLOT_PHRASES["sprite_sheet"]
+    if key in _CHARACTER_SLOTS:
+        return _SLOT_PHRASES["player"]
+    if key in _PROP_SLOTS:
+        return _SLOT_PHRASES["pickup"]
+    if key in _SCENE_SLOTS:
+        return _SLOT_PHRASES["background"]
+    if key in _TILE_SLOTS:
+        return _SLOT_PHRASES["ground"]
+    return ""
+
+
 def build_art_style(
     genre: str | None = None,
     palette_base: str | None = None,
     camera: str | None = None,
+    slot: str | None = None,
+    prompt: str | None = None,
 ) -> str:
-    """装配完整风格串：像素风底座 + 视角短语 + 调色短语。
-
-    三者顺序固定，保证同一项目的素材共享同一套风格描述。
-    """
+    """装配完整风格串：Dead Cells 底座 + 槽位构图 + 视角 + 调色 + 负向排除。"""
     parts = [
         GAMEFORGE_ART_STYLE,
+        _resolve_slot_phrase(slot, prompt or ""),
         _resolve_camera_phrase(camera, genre),
         _PALETTE_PHRASES.get((palette_base or "").strip().lower(), "")
         or _DEFAULT_PALETTE_PHRASE,
+        GAMEFORGE_ART_NEGATIVE,
     ]
-    return ", ".join(parts)
+    return ", ".join(p for p in parts if p)
 
 
 def apply_art_style(
@@ -109,20 +200,14 @@ def apply_art_style(
     genre: str | None = None,
     palette_base: str | None = None,
     camera: str | None = None,
+    slot: str | None = None,
 ) -> str:
-    """把全局像素风约束拼接到图像 prompt 后。
+    """把《重生细胞》美术协议拼接到图像 prompt 后。
 
-    幂等：prompt 已含风格标记（或已声明像素风）时原样返回，
-    因此在 AIImageClient 与 ImageMCPServer 两层同时调用也安全。
-
-    Args:
-        prompt: 原始图像描述（内容向，可含简要画法词，见 art_director P2）
-        genre: 游戏品类（camera 缺省时推断视角）
-        palette_base: 主题包调色板基色（forest_green / neon_purple / ...）
-        camera: 相机模式（SceneIR.CameraIR.mode：2d_side_view / top_down / ...）
+    幂等：prompt 已含 Dead Cells 标记时原样返回。
     """
     if not prompt:
         return prompt
-    if _STYLE_MARKER in prompt or "像素" in prompt:
+    if _STYLE_MARKER in prompt:
         return prompt
-    return f"{prompt.rstrip()}, {build_art_style(genre, palette_base, camera)}"
+    return f"{prompt.rstrip()}, {build_art_style(genre, palette_base, camera, slot, prompt)}"

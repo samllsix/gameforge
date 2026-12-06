@@ -4,6 +4,9 @@ app:
   description: Godot 游戏研发全流程 AI Agent 工具链
   environment: ${GAMEFORGE_ENV:development}
   debug: ${GAMEFORGE_DEBUG:true}
+workflow:
+  # 个人游戏助手默认主路径：prompt → GameSpec → 美术 → Godot 组装（legacy 可切回旧多 Agent 图）
+  mode: auto_synth
 server:
   host: 127.0.0.1
   port: 8000
@@ -12,9 +15,12 @@ server:
   - http://localhost:3000
   - http://localhost:5173
 llm:
-  default_model: step-5-preview
-  base_url: https://api.stepfun.com/step_plan/v1
-  api_key_env: STEPFUN_API_KEY
+  # 云端 chat 统一走 DeepSeek。GAMEFORGE_LLM_STUB=1 可临时切回本地模板。
+  stub:
+    enabled: false
+  default_model: deepseek-chat
+  base_url: https://api.deepseek.com/v1
+  api_key_env: DEEPSEEK_API_KEY
   max_retries: 3
   base_retry_delay: 1.0
   max_retry_delay: 30.0
@@ -28,7 +34,7 @@ llm:
       base_url: https://token-plan-cn.xiaomimimo.com/v1
       api_key_env: MIMO_API_KEY
     deepseek:
-      base_url: https://token.sensenova.cn/v1
+      base_url: https://api.deepseek.com/v1
       api_key_env: DEEPSEEK_API_KEY
     zhipu:
       base_url: https://open.bigmodel.cn/api/paas/v4
@@ -42,68 +48,33 @@ llm:
     stepfun:
       base_url: https://api.stepfun.com/step_plan/v1
       api_key_env: STEPFUN_API_KEY
-  # 2026-09-24 起全部 Agent 切到 stepfun/step-5-preview（原 sensenova/deepseek-v4-pro，回滚见 /tmp/config.yaml.bak 或 git diff）
+  # 全部 Agent 走官方 DeepSeek（DEEPSEEK_API_KEY + deepseek-chat）
   models:
     planner:
-      provider: stepfun
-      model: step-5-preview
+      provider: deepseek
+      model: deepseek-chat
       temperature: 0.4
-      max_tokens: 16384
+      max_tokens: 8192
     code_generator:
-      provider: stepfun
-      model: step-5-preview
+      provider: deepseek
+      model: deepseek-chat
       temperature: 0.2
-      max_tokens: 16384
-    code_reviewer:
-      provider: stepfun
-      model: step-5-preview
-      temperature: 0.2
-      max_tokens: 16384
-    test_generator:
-      provider: stepfun
-      model: step-5-preview
-      temperature: 0.2
-      max_tokens: 4096
+      max_tokens: 8192
     debugger:
-      provider: stepfun
-      model: step-5-preview
-      temperature: 0.2
-      max_tokens: 16384
-    refactor:
-      provider: stepfun
-      model: step-5-preview
+      provider: deepseek
+      model: deepseek-chat
       temperature: 0.2
       max_tokens: 8192
     game_designer:
-      provider: stepfun
-      model: step-5-preview
+      provider: deepseek
+      model: deepseek-chat
       temperature: 0.4
-      max_tokens: 16384
+      max_tokens: 8192
     scene_generator:
-      provider: stepfun
-      model: step-5-preview
+      provider: deepseek
+      model: deepseek-chat
       temperature: 0.3
       max_tokens: 8192
-    main_reviewer:
-      provider: stepfun
-      model: step-5-preview
-      temperature: 0.2
-      max_tokens: 16384
-    requirement_analyzer:
-      provider: stepfun
-      model: step-5-preview
-      temperature: 0.4
-      max_tokens: 16384
-    orchestrator:
-      provider: stepfun
-      model: step-5-preview
-      temperature: 0.4
-      max_tokens: 4096
-    reflector:
-      provider: stepfun
-      model: step-5-preview
-      temperature: 0.4
-      max_tokens: 4096
 agents:
   max_concurrent: 5
   planning:
@@ -156,7 +127,7 @@ mcp:
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:}
       - DASHSCOPE_BASE_URL=${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
       - DASHSCOPE_IMAGE_MODEL=${DASHSCOPE_IMAGE_MODEL:qwen-image-2.0}
-      - IMAGE_PREFER_PROVIDER=${IMAGE_PREFER_PROVIDER:step}
+      - IMAGE_PREFER_PROVIDER=${IMAGE_PREFER_PROVIDER:none}
     engine:
       transport: stdio
       command: python
@@ -212,11 +183,7 @@ sandbox:
     cpu_quota: 100000
     pids_limit: 32
 
-# LLM stub 模式：所有 LLM 调用立即拒绝，Agent 走模板降级，
-# 全链路离线冒烟用（也可用环境变量 GAMEFORGE_LLM_STUB=1 开启，优先级更高）
-# llm:
-#   stub:
-#     enabled: true
+# LLM stub：开关在上方 llm.stub.enabled。也可用 GAMEFORGE_LLM_STUB=1/0 覆盖。
 
 # Playtest：真正玩游戏——声明式输入回放 + 进程内抓帧 + report.json 证据
 # （验收原则："编译通过 ≠ 可玩"；产物落在 projects/<pid>/.gameforge/<run_id>/playtest/）

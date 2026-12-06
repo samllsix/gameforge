@@ -76,3 +76,12 @@ async def test_common_security_headers_present():
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["x-frame-options"] == "DENY"
     assert "server" not in headers  # 指纹已移除
+
+
+async def test_demo_page_allows_same_origin_embed():
+    """试玩面板用同源 iframe 嵌 /demo，不能再 DENY / frame-ancestors none。"""
+    headers = await _headers_for("/demo", "text/html; charset=utf-8")
+    csp = headers["content-security-policy"]
+    assert "frame-ancestors 'self'" in csp
+    assert "frame-ancestors 'none'" not in csp
+    assert headers["x-frame-options"] == "SAMEORIGIN"

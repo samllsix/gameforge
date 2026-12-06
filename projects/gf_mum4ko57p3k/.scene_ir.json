@@ -1,0 +1,95 @@
+{
+  "project_id": "gf_mum4ko57p3k",
+  "requirements": "做一个贪吃蛇游戏",
+  "scene_ir": {
+    "scene_name": "GameScene",
+    "genre": "platformer",
+    "layout": "linear",
+    "difficulty": "easy",
+    "camera": {
+      "mode": "top_down",
+      "follow_target": "Player",
+      "background": "sky_blue"
+    },
+    "entities": [
+      {
+        "name": "Player",
+        "role": "player",
+        "count": 1,
+        "spawn_zone": "left",
+        "script": "PlayerController",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Ground",
+        "role": "ground",
+        "count": 1,
+        "spawn_zone": "bottom",
+        "script": null,
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Platform1",
+        "role": "platform",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": null,
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Platform2",
+        "role": "platform",
+        "count": 1,
+        "spawn_zone": "right",
+        "script": null,
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Coin",
+        "role": "pickup",
+        "count": 3,
+        "spawn_zone": "random",
+        "script": "CoinController",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "Enemy",
+        "role": "enemy",
+        "count": 2,
+        "spawn_zone": "right",
+        "script": "EnemyController",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      },
+      {
+        "name": "GameManager",
+        "role": "manager",
+        "count": 1,
+        "spawn_zone": "center",
+        "script": "GameManager",
+        "color": null,
+        "size": null,
+        "sprite": null,
+        "animation": null
+      }
+    ],
+    "theme": "未命名游戏"
+  }
+}

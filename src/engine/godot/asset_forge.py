@@ -1,6 +1,6 @@
 """GameForge - AI 素材锻造器
 
-用 MCP 图像服务（类星露谷 2D 像素风，风格约束见 src/image/style.py）
+用 MCP 图像服务（《重生细胞》伪像素风，风格约束见 src/image/style.py）
 为生成的游戏项目产出真实素材：视差背景 + 玩家/敌人/金币精灵。
 
 设计要点：
@@ -31,19 +31,28 @@ _PART_SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (32, 32),
         "remove_background": True,
-        "prompt": "isolated character head only, side view, game sprite part, centered, plain background",
+        "prompt": (
+            "isolated character head only, 3/4 side view, rusted helmet or torn hood, "
+            "isolated on solid pure black background, easy cutout"
+        ),
     },
     "part_torso": {
         "size": (512, 512),
         "pixel": (32, 32),
         "remove_background": True,
-        "prompt": "isolated character torso and arms only, no head, no legs, side view, centered, plain background",
+        "prompt": (
+            "isolated character torso and arms only, no head, no legs, 3/4 side view, "
+            "torn cloth and rusted armor, isolated on solid pure black background"
+        ),
     },
     "part_weapon": {
         "size": (512, 512),
         "pixel": (32, 32),
         "remove_background": True,
-        "prompt": "single handheld tool, side view, game sprite part, centered, plain background",
+        "prompt": (
+            "single rusted pitted dark-iron sword, 30-45 degree view, "
+            "centered 60-70% of frame, isolated on solid pure black background"
+        ),
     },
 }
 
@@ -62,8 +71,9 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "palette_mode": "theme",
         "colors": 48,
         "prompt": (
-            "wide parallax game background for a cozy platformer, "
-            "rolling hills, barn and windmill on the horizon, fluffy clouds, "
+            "16:9 2D side-scrolling dungeon corridor slice, three depth layers, "
+            "dark chain and debris silhouette foreground, mossy stone platforms midground, "
+            "foggy gothic arches and volumetric light shafts in background, "
             "no characters, no text, no UI"
         ),
         "remove_background": False,
@@ -72,8 +82,9 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (32, 32),
         "prompt": (
-            "single player character game sprite, cute young farmer adventurer, "
-            "full body, front view, standing pose, centered in frame"
+            "single prisoner-like hero game sprite, torn cloak and rusted gear, "
+            "full body 3/4 side view combat idle, centered 60-70% of frame, "
+            "isolated on solid pure black background"
         ),
         "remove_background": True,
     },
@@ -81,8 +92,8 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (32, 32),
         "prompt": (
-            "single enemy creature game sprite, grumpy purple slime monster, "
-            "full body, front view, centered in frame"
+            "single enemy creature game sprite, cursed dungeon beast, "
+            "full body 3/4 side view tense combat pose, isolated on solid pure black background"
         ),
         "remove_background": True,
     },
@@ -90,8 +101,8 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (16, 16),
         "prompt": (
-            "single collectible coin game sprite, golden star coin, "
-            "slightly glowing, centered in frame"
+            "single collectible cursed gold coin, inner glow and floating motes, "
+            "1:1 centered 60-70% of frame, 30-45 degree view, isolated on solid pure black background"
         ),
         "remove_background": True,
     },
@@ -99,8 +110,8 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (128, 128),
         "prompt": (
-            "square game app icon, cute mascot badge emblem, bold readable silhouette, "
-            "centered composition with margin, no text"
+            "1:1 skill icon, single rusted flask with toxic-green inner glow, "
+            "centered 60-70% of frame, isolated on solid pure black background, no text"
         ),
         "remove_background": False,
     },
@@ -108,8 +119,8 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (32, 32),
         "prompt": (
-            "seamless tileable pixel art grass ground texture, top-down view, "
-            "uniform lighting, no borders, no objects"
+            "side-view platformer ground tile, weathered cracked mossy dungeon stone, "
+            "damp sheen, readable top footing edge, no objects"
         ),
         "remove_background": False,
     },
@@ -117,8 +128,8 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (32, 32),
         "prompt": (
-            "seamless tileable pixel art wooden plank platform texture, "
-            "uniform lighting, no borders"
+            "side-view floating platform tile, rusted iron bands on weathered wood, "
+            "readable silhouette, no borders"
         ),
         "remove_background": False,
     },
@@ -126,8 +137,8 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (32, 32),
         "prompt": (
-            "single lush green leafy tree game sprite, pixel art, "
-            "full tree, centered in frame"
+            "single dungeon prop, rusted hanging chains and broken lantern, "
+            "centered, isolated on solid pure black background, easy cutout"
         ),
         "remove_background": True,
     },
@@ -135,8 +146,8 @@ _SPEC: Dict[str, Dict[str, Any]] = {
         "size": (512, 512),
         "pixel": (32, 32),
         "prompt": (
-            "single friendly villager NPC game sprite, shopkeeper with apron, "
-            "full body, front view, centered in frame"
+            "single dungeon NPC game sprite, hooded prisoner, "
+            "full body 3/4 side view idle, isolated on solid pure black background"
         ),
         "remove_background": True,
     },
@@ -213,6 +224,16 @@ def _providers_available() -> bool:
         ))
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from src.utils.llm_client import llm_stub_enabled
+
+        if llm_stub_enabled():
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    prefer = (os.getenv("IMAGE_PREFER_PROVIDER") or "").strip().lower()
+    if prefer in {"", "none", "off", "0", "false", "no", "deepseek"}:
+        return False
     return bool(
         os.getenv("STEP_API_KEY")
         or os.getenv("SENSENOVA_API_KEY")
@@ -473,6 +494,7 @@ def _generate_one(
             genre=style.get("genre"),
             palette_base=style.get("palette_base"),
             camera=style.get("camera"),
+            slot=key,
             reference_image_paths=refs if with_refs else None,
         )
 

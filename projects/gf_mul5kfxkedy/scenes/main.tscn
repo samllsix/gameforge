@@ -1,22 +1,89 @@
-[gd_scene load_steps=9 format=3]
-[ext_resource type="Script" path="res://scripts/ui/ui_manager.gd" id="4"]
+[gd_scene load_steps=23 format=3]
 
-
-[ext_resource type="Script" path="res://scripts/player/player_controller.gd" id="1"]
-[ext_resource type="Script" path="res://scripts/collectibles/coin_controller.gd" id="2"]
-[ext_resource type="Script" path="res://scripts/enemy/enemy_controller.gd" id="3"]
+[ext_resource type="Texture2D" path="res://assets/gen/background.png" id="1"]
+[ext_resource type="Script" path="res://scripts/player/player_controller.gd" id="2"]
+[ext_resource type="Texture2D" path="res://assets/gen/player.png" id="3"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/idle_0.png" id="4"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/idle_1.png" id="5"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/run_0.png" id="6"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/run_1.png" id="7"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/run_2.png" id="8"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/run_3.png" id="9"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/jump_0.png" id="10"]
+[ext_resource type="Texture2D" path="res://assets/gen/player/jump_1.png" id="11"]
+[ext_resource type="Texture2D" path="res://assets/gen/ground.png" id="12"]
+[ext_resource type="Texture2D" path="res://assets/gen/platform.png" id="13"]
+[ext_resource type="Script" path="res://scripts/collectibles/coin_controller.gd" id="14"]
+[ext_resource type="Texture2D" path="res://assets/gen/pickup.png" id="15"]
+[ext_resource type="Script" path="res://scripts/enemy/enemy_controller.gd" id="16"]
+[ext_resource type="Texture2D" path="res://assets/gen/enemy.png" id="17"]
 
 [sub_resource type="RectangleShape2D" id="sub_1"]
-size = Vector2(1.0, 1.0)
+size = Vector2(32.0, 32.0)
+
+[sub_resource type="SpriteFrames" id="SpriteFrames_Player"]
+animations = "[{
+"frames": [
+{
+"duration": 1.0,
+"texture": ExtResource("4")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("5")
+}
+],
+"loop": true,
+"name": &"idle",
+"speed": 4.0
+},
+{
+"frames": [
+{
+"duration": 1.0,
+"texture": ExtResource("6")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("7")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("8")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("9")
+}
+],
+"loop": true,
+"name": &"run",
+"speed": 10.0
+},
+{
+"frames": [
+{
+"duration": 1.0,
+"texture": ExtResource("10")
+},
+{
+"duration": 1.0,
+"texture": ExtResource("11")
+}
+],
+"loop": false,
+"name": &"jump",
+"speed": 6.0
+}]"
 
 [sub_resource type="RectangleShape2D" id="sub_2"]
-size = Vector2(20.0, 1.0)
+size = Vector2(640.0, 32.0)
 
 [sub_resource type="RectangleShape2D" id="sub_3"]
-size = Vector2(4.0, 0.5)
+size = Vector2(128.0, 16.0)
 
 [sub_resource type="RectangleShape2D" id="sub_4"]
-size = Vector2(0.5, 0.5)
+size = Vector2(16.0, 16.0)
 
 [node name="GameScene" type="Node2D"]
 
@@ -25,24 +92,31 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -320.0
-offset_top = -180.0
-offset_right = 320.0
-offset_bottom = 180.0
+offset_left = -800.0
+offset_top = -450.0
+offset_right = 800.0
+offset_bottom = 450.0
 color = Color(0.53, 0.81, 0.92, 1.0)
 z_index = -100
 mouse_filter = 2
+[node name="BGArt" type="Sprite2D" parent="Background"]
+texture = ExtResource("1")
+centered = true
+z_index = -99
+position = Vector2(800.0, 450.0)
+scale = Vector2(4.7059, 4.6875)
+texture_filter = 1
 
 [node name="Camera" type="Camera2D" parent="."]
-zoom = Vector2(0.3, 0.3)
-position = Vector2(0.0, 10.0)
+zoom = Vector2(1.0, 1.0)
+position = Vector2(-48.45, 0.00)
 
 [node name="Light" type="DirectionalLight2D" parent="."]
 energy = 1.0
 
 [node name="Player" type="CharacterBody2D" parent="." groups=["player"]]
-position = Vector2(-15.0, 0.0)
-script = ExtResource("1")
+position = Vector2(-478.72, 0.0)
+script = ExtResource("2")
 [node name="CollisionShape" type="CollisionShape2D" parent="Player"]
 shape = SubResource("sub_1")
 [node name="Mesh" type="ColorRect" parent="Player"]
@@ -50,15 +124,23 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -0.5
-offset_top = -0.5
-offset_right = 0.5
-offset_bottom = 0.5
-color = Color(0.2, 0.5, 1.0, 1.0)
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.2, 0.5, 1.0, 0.0)
 mouse_filter = 2
+[node name="AnimatedSprite2D" type="AnimatedSprite2D" parent="Player"]
+sprites = SubResource("SpriteFrames_Player")
+position = Vector2(0, 0)
+scale = Vector2(0.2500, 0.2500)
+texture_filter = 1
+animation = &"idle"
+autoplay = "idle"
+frame = 0
 
 [node name="Ground" type="StaticBody2D" parent="."]
-position = Vector2(-12.0, 0.0)
+position = Vector2(-384.0, 0.0)
 [node name="CollisionShape" type="CollisionShape2D" parent="Ground"]
 shape = SubResource("sub_2")
 [node name="Mesh" type="ColorRect" parent="Ground"]
@@ -66,15 +148,21 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -10.0
-offset_top = -0.25
-offset_right = 10.0
-offset_bottom = 0.25
-color = Color(0.4, 0.26, 0.13, 1.0)
+offset_left = -320.0
+offset_top = -8.0
+offset_right = 320.0
+offset_bottom = 8.0
+color = Color(0.4, 0.26, 0.13, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Ground"]
+texture = ExtResource("12")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(20.0000, 20.0000)
+texture_filter = 1
 
 [node name="Platform1" type="StaticBody2D" parent="."]
-position = Vector2(-9.0, 0.0)
+position = Vector2(-288.32, 0.0)
 [node name="CollisionShape" type="CollisionShape2D" parent="Platform1"]
 shape = SubResource("sub_3")
 [node name="Mesh" type="ColorRect" parent="Platform1"]
@@ -82,15 +170,21 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -2.0
-offset_top = -0.25
-offset_right = 2.0
-offset_bottom = 0.25
-color = Color(0.6, 0.6, 0.6, 1.0)
+offset_left = -64.0
+offset_top = -8.0
+offset_right = 64.0
+offset_bottom = 8.0
+color = Color(0.6, 0.6, 0.6, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Platform1"]
+texture = ExtResource("13")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(4.0000, 4.0000)
+texture_filter = 1
 
 [node name="Platform2" type="StaticBody2D" parent="."]
-position = Vector2(-6.0, 0.0)
+position = Vector2(-181.12, 0.0)
 [node name="CollisionShape" type="CollisionShape2D" parent="Platform2"]
 shape = SubResource("sub_3")
 [node name="Mesh" type="ColorRect" parent="Platform2"]
@@ -98,16 +192,22 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -2.0
-offset_top = -0.25
-offset_right = 2.0
-offset_bottom = 0.25
-color = Color(0.6, 0.6, 0.6, 1.0)
+offset_left = -64.0
+offset_top = -8.0
+offset_right = 64.0
+offset_bottom = 8.0
+color = Color(0.6, 0.6, 0.6, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Platform2"]
+texture = ExtResource("13")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(4.0000, 4.0000)
+texture_filter = 1
 
 [node name="Coin1" type="Area2D" parent="."]
-position = Vector2(-3.0, 0.0)
-script = ExtResource("2")
+position = Vector2(-94.4, 0.0)
+script = ExtResource("14")
 [node name="CollisionShape" type="CollisionShape2D" parent="Coin1"]
 shape = SubResource("sub_4")
 [node name="Mesh" type="ColorRect" parent="Coin1"]
@@ -115,16 +215,22 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -0.25
-offset_top = -0.25
-offset_right = 0.25
-offset_bottom = 0.25
-color = Color(1.0, 0.84, 0.0, 1.0)
+offset_left = -8.0
+offset_top = -8.0
+offset_right = 8.0
+offset_bottom = 8.0
+color = Color(1.0, 0.84, 0.0, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Coin1"]
+texture = ExtResource("15")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
 
 [node name="Coin2" type="Area2D" parent="."]
-position = Vector2(0.0, 0.0)
-script = ExtResource("2")
+position = Vector2(-7.68, 0.0)
+script = ExtResource("14")
 [node name="CollisionShape" type="CollisionShape2D" parent="Coin2"]
 shape = SubResource("sub_4")
 [node name="Mesh" type="ColorRect" parent="Coin2"]
@@ -132,16 +238,22 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -0.25
-offset_top = -0.25
-offset_right = 0.25
-offset_bottom = 0.25
-color = Color(1.0, 0.84, 0.0, 1.0)
+offset_left = -8.0
+offset_top = -8.0
+offset_right = 8.0
+offset_bottom = 8.0
+color = Color(1.0, 0.84, 0.0, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Coin2"]
+texture = ExtResource("15")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
 
 [node name="Coin3" type="Area2D" parent="."]
-position = Vector2(3.0, 0.0)
-script = ExtResource("2")
+position = Vector2(92.48, 0.0)
+script = ExtResource("14")
 [node name="CollisionShape" type="CollisionShape2D" parent="Coin3"]
 shape = SubResource("sub_4")
 [node name="Mesh" type="ColorRect" parent="Coin3"]
@@ -149,16 +261,22 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -0.25
-offset_top = -0.25
-offset_right = 0.25
-offset_bottom = 0.25
-color = Color(1.0, 0.84, 0.0, 1.0)
+offset_left = -8.0
+offset_top = -8.0
+offset_right = 8.0
+offset_bottom = 8.0
+color = Color(1.0, 0.84, 0.0, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Coin3"]
+texture = ExtResource("15")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
 
 [node name="Enemy1" type="CharacterBody2D" parent="." groups=["enemy"]]
-position = Vector2(6.0, 0.0)
-script = ExtResource("3")
+position = Vector2(185.92, 0.0)
+script = ExtResource("16")
 [node name="CollisionShape" type="CollisionShape2D" parent="Enemy1"]
 shape = SubResource("sub_1")
 [node name="Mesh" type="ColorRect" parent="Enemy1"]
@@ -166,16 +284,22 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -0.5
-offset_top = -0.5
-offset_right = 0.5
-offset_bottom = 0.5
-color = Color(0.9, 0.1, 0.1, 1.0)
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.9, 0.1, 0.1, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Enemy1"]
+texture = ExtResource("17")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
 
 [node name="Enemy2" type="CharacterBody2D" parent="." groups=["enemy"]]
-position = Vector2(9.0, 0.0)
-script = ExtResource("3")
+position = Vector2(287.36, 0.0)
+script = ExtResource("16")
 [node name="CollisionShape" type="CollisionShape2D" parent="Enemy2"]
 shape = SubResource("sub_1")
 [node name="Mesh" type="ColorRect" parent="Enemy2"]
@@ -183,30 +307,17 @@ anchor_left = 0.0
 anchor_top = 0.0
 anchor_right = 0.0
 anchor_bottom = 0.0
-offset_left = -0.5
-offset_top = -0.5
-offset_right = 0.5
-offset_bottom = 0.5
-color = Color(0.9, 0.1, 0.1, 1.0)
+offset_left = -16.0
+offset_top = -16.0
+offset_right = 16.0
+offset_bottom = 16.0
+color = Color(0.9, 0.1, 0.1, 0.0)
 mouse_filter = 2
+[node name="Sprite" type="Sprite2D" parent="Enemy2"]
+texture = ExtResource("17")
+centered = true
+position = Vector2(0, 0)
+scale = Vector2(1.0000, 1.0000)
+texture_filter = 1
 
 [node name="GameManager" type="Node" parent="."]
-
-[node name="HUD" type="CanvasLayer" parent="."]
-script = ExtResource("4")
-
-[node name="ScoreLabel" type="Label" parent="HUD"]
-offset_left = 16.0
-offset_top = 12.0
-offset_right = 260.0
-offset_bottom = 44.0
-theme_override_font_sizes/font_size = 24
-text = "Score: 0"
-
-[node name="HealthLabel" type="Label" parent="HUD"]
-offset_left = 16.0
-offset_top = 44.0
-offset_right = 260.0
-offset_bottom = 76.0
-theme_override_font_sizes/font_size = 20
-text = "HP: 3"

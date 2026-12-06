@@ -1,0 +1,349 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GameForge 生成主路径",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-gameforge-overview-20261005-214300/gameforge-overview.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:samllsix/gameforge.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "5cfdfffb7a7f7db0be66b05759c7831b9fe8f306"
+    }
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "使用者",
+      "sublabel": "浏览器",
+      "pos": [20, 156],
+      "size": [116, 60]
+    },
+    {
+      "id": "console",
+      "type": "frontend",
+      "label": "工作台",
+      "sublabel": "/app 驾驶舱",
+      "pos": [188, 156],
+      "size": [136, 60],
+      "sources": [
+        { "path": "src/api/main.py", "line": 296, "end_line": 305, "label": "提供驾驶舱页面" }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "FastAPI",
+      "sublabel": ":8000",
+      "pos": [384, 156],
+      "size": [144, 60],
+      "sources": [
+        { "path": "src/api/main.py", "line": 195, "end_line": 199, "label": "创建 API 应用" },
+        { "path": "src/api/main.py", "line": 598, "end_line": 624, "label": "SSE 流式生成" }
+      ]
+    },
+    {
+      "id": "history",
+      "type": "database",
+      "label": "生成历史",
+      "sublabel": "MySQL 可选",
+      "pos": [384, 292],
+      "size": [144, 60],
+      "sources": [
+        { "path": "src/api/main.py", "line": 519, "end_line": 550, "label": "写入 GenerationHistory" },
+        { "path": "src/db/session.py", "line": 46, "end_line": 52, "label": "默认 MySQL 地址" }
+      ]
+    },
+    {
+      "id": "workflow",
+      "type": "backend",
+      "label": "工作流驱动",
+      "sublabel": "_execute 阶段表",
+      "pos": [588, 152],
+      "size": [168, 68],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 70, "end_line": 78, "label": "GameDevWorkflow" },
+        { "path": "src/core/graph/workflow.py", "line": 1819, "end_line": 1832, "label": "九个阶段顺序" }
+      ]
+    },
+    {
+      "id": "cli",
+      "type": "backend",
+      "label": "命令行",
+      "sublabel": "cli generate",
+      "pos": [844, 156],
+      "size": [156, 60],
+      "sources": [
+        { "path": "src/cli.py", "line": 42, "end_line": 75, "label": "读需求并 run" }
+      ]
+    },
+    {
+      "id": "recipe",
+      "type": "database",
+      "label": "配方库",
+      "sublabel": "data/recipes",
+      "pos": [594, 24],
+      "size": [156, 56],
+      "sources": [
+        { "path": "src/core/recipes.py", "line": 60, "end_line": 78, "label": "配方目录" },
+        { "path": "src/core/graph/workflow.py", "line": 1687, "end_line": 1701, "label": "命中则跳过主图" }
+      ]
+    },
+    {
+      "id": "analyzer",
+      "type": "backend",
+      "label": "需求解析",
+      "sublabel": "Game Spec",
+      "pos": [588, 308],
+      "size": [168, 64],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 337, "end_line": 347, "label": "解析节点" },
+        { "path": "src/agents/requirement_analyzer/__init__.py", "line": 23, "end_line": 26, "label": "读自然语言需求" }
+      ]
+    },
+    {
+      "id": "designer",
+      "type": "backend",
+      "label": "游戏设计",
+      "sublabel": "GDM",
+      "pos": [588, 452],
+      "size": [168, 64],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 352, "end_line": 359, "label": "设计节点" },
+        { "path": "src/agents/game_designer/__init__.py", "line": 30, "end_line": 32, "label": "生成 GDM" }
+      ]
+    },
+    {
+      "id": "planner",
+      "type": "backend",
+      "label": "任务规划",
+      "sublabel": "任务单",
+      "pos": [588, 596],
+      "size": [168, 64],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 363, "end_line": 383, "label": "规划节点" },
+        { "path": "src/agents/planner/__init__.py", "line": 96, "end_line": 98, "label": "按需求规划" }
+      ]
+    },
+    {
+      "id": "orchestrator",
+      "type": "backend",
+      "label": "编排器",
+      "sublabel": "依赖就绪才派",
+      "pos": [588, 768],
+      "size": [168, 64],
+      "sources": [
+        { "path": "src/agents/orchestrator/__init__.py", "line": 42, "end_line": 65, "label": "选下一个任务" },
+        { "path": "src/core/graph/workflow.py", "line": 536, "end_line": 545, "label": "节点只做转发" }
+      ]
+    },
+    {
+      "id": "dispatcher",
+      "type": "backend",
+      "label": "任务分发",
+      "sublabel": "按任务类型",
+      "pos": [588, 936],
+      "size": [168, 84],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 385, "end_line": 410, "label": "代码场景界面音频" },
+        { "path": "src/core/graph/workflow.py", "line": 551, "end_line": 555, "label": "未完成则回到编排" }
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "label": "LLM 接口",
+      "sublabel": "OpenAI 兼容",
+      "pos": [844, 300],
+      "size": [176, 360],
+      "sources": [
+        { "path": "src/utils/llm_client.py", "line": 749, "end_line": 764, "label": "多 Provider 客户端" }
+      ]
+    },
+    {
+      "id": "codegen",
+      "type": "backend",
+      "label": "代码流水线",
+      "sublabel": "生成到终检",
+      "pos": [844, 768],
+      "size": [176, 64],
+      "sources": [
+        { "path": "src/agents/code_generator/__init__.py", "line": 759, "end_line": 770, "label": "六个内部阶段" },
+        { "path": "src/agents/code_generator/__init__.py", "line": 834, "end_line": 848, "label": "失败才叫修复" }
+      ]
+    },
+    {
+      "id": "scene",
+      "type": "backend",
+      "label": "场景构建",
+      "sublabel": "Scene IR",
+      "pos": [844, 900],
+      "size": [176, 64],
+      "sources": [
+        { "path": "src/agents/scene_generator/__init__.py", "line": 30, "end_line": 34, "label": "生成场景描述" },
+        { "path": "src/agents/scene_generator/__init__.py", "line": 76, "end_line": 80, "label": "Python 构建 tscn" }
+      ]
+    },
+    {
+      "id": "media",
+      "type": "backend",
+      "label": "界面与音频",
+      "sublabel": "有需求才写",
+      "pos": [844, 1056],
+      "size": [176, 64],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 399, "end_line": 402, "label": "按类型分派" },
+        { "path": "src/agents/ui_generator/__init__.py", "line": 174, "end_line": 175, "label": "UI 写入项目" },
+        { "path": "src/agents/audio_generator/__init__.py", "line": 145, "end_line": 146, "label": "音频写入项目" }
+      ]
+    },
+    {
+      "id": "materialize",
+      "type": "backend",
+      "label": "工程落盘",
+      "sublabel": "headless Godot",
+      "pos": [588, 1248],
+      "size": [168, 64],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 2018, "end_line": 2027, "label": "图结束后的阶段" },
+        { "path": "src/core/graph/workflow.py", "line": 1304, "end_line": 1310, "label": "写入 gd 再写 tscn" }
+      ]
+    },
+    {
+      "id": "project",
+      "type": "database",
+      "label": "Godot 工程",
+      "sublabel": "projects/<id>",
+      "pos": [844, 1248],
+      "size": [176, 64],
+      "sources": [
+        { "path": "src/core/paths.py", "line": 43, "end_line": 46, "label": "项目根目录" },
+        { "path": "src/agents/scene_generator/__init__.py", "line": 112, "end_line": 125, "label": "可写 main.tscn" }
+      ]
+    },
+    {
+      "id": "guard",
+      "type": "security",
+      "label": "gd-guard",
+      "sublabel": "危险 API",
+      "pos": [844, 1392],
+      "size": [176, 64],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 154, "end_line": 157, "label": "扫描生成脚本" },
+        { "path": "src/core/graph/workflow.py", "line": 1784, "end_line": 1786, "label": "拦截则停止合并" }
+      ]
+    },
+    {
+      "id": "debugger",
+      "type": "backend",
+      "label": "修复代理",
+      "sublabel": "统一反馈口",
+      "pos": [588, 1544],
+      "size": [168, 64],
+      "sources": [
+        { "path": "src/agents/debugger/__init__.py", "line": 33, "end_line": 40, "label": "submit_feedback" },
+        { "path": "src/core/graph/workflow.py", "line": 195, "end_line": 197, "label": "闸门也会叫它" }
+      ]
+    },
+    {
+      "id": "smoke",
+      "type": "backend",
+      "label": "运行时冒烟",
+      "sublabel": "headless 跑场景",
+      "pos": [844, 1544],
+      "size": [176, 64],
+      "sources": [
+        { "path": "src/core/graph/workflow.py", "line": 995, "end_line": 1005, "label": "场景能否跑起来" },
+        { "path": "src/core/graph/workflow.py", "line": 1069, "end_line": 1071, "label": "失败交给修复" }
+      ]
+    },
+    {
+      "id": "preview",
+      "type": "backend",
+      "label": "实时预览",
+      "sublabel": "本机 Godot",
+      "pos": [844, 1696],
+      "size": [176, 64],
+      "sources": [
+        { "path": "src/api/main.py", "line": 1014, "end_line": 1028, "label": "轮询预览帧" },
+        { "path": "src/engine/godot/supervisor.py", "line": 1, "end_line": 8, "label": "常驻截图进程" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "LangGraph 主图",
+      "wraps": ["analyzer", "designer", "planner", "orchestrator", "dispatcher"]
+    }
+  ],
+  "connections": [
+    { "id": "open-console", "from": "user", "to": "console", "label": "打开", "variant": "emphasis" },
+    { "id": "submit-sse", "from": "console", "to": "api", "label": "提交", "variant": "emphasis" },
+    { "id": "start-workflow", "from": "api", "to": "workflow", "label": "运行", "variant": "emphasis" },
+    { "id": "save-history", "from": "api", "to": "history", "label": "记历史", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "cli-run", "from": "cli", "to": "workflow", "label": "直接运行", "fromSide": "left", "toSide": "right" },
+    { "id": "search-recipe", "from": "workflow", "to": "recipe", "label": "先检索", "fromSide": "top", "toSide": "bottom" },
+    { "id": "enter-graph", "from": "workflow", "to": "analyzer", "label": "未命中", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "spec-to-gdm", "from": "analyzer", "to": "designer", "label": "出 GDM", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "gdm-to-plan", "from": "designer", "to": "planner", "label": "任务单", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "plan-to-orch", "from": "planner", "to": "orchestrator", "label": "派下一任务", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "orch-to-disp", "from": "orchestrator", "to": "dispatcher", "label": "执行", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "disp-loop", "from": "dispatcher", "to": "orchestrator", "label": "未完成继续", "variant": "dashed", "fromSide": "left", "toSide": "left" },
+    { "id": "ask-analyzer", "from": "analyzer", "to": "llm", "label": "补全", "fromSide": "right", "toSide": "left" },
+    { "id": "ask-designer", "from": "designer", "to": "llm", "label": "补全", "fromSide": "right", "toSide": "left" },
+    { "id": "ask-planner", "from": "planner", "to": "llm", "label": "补全", "fromSide": "right", "toSide": "left" },
+    { "id": "ask-codegen", "from": "codegen", "to": "llm", "label": "补全", "fromSide": "top", "toSide": "bottom" },
+    { "id": "disp-code", "from": "dispatcher", "to": "codegen", "label": "代码", "fromSide": "right", "toSide": "left" },
+    { "id": "disp-scene", "from": "dispatcher", "to": "scene", "label": "场景", "fromSide": "right", "toSide": "left" },
+    { "id": "disp-media", "from": "dispatcher", "to": "media", "label": "界面音频", "fromSide": "right", "toSide": "left" },
+    { "id": "graph-to-disk", "from": "dispatcher", "to": "materialize", "label": "图结束后", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "write-project", "from": "materialize", "to": "project", "label": "写入工程", "variant": "emphasis", "fromSide": "right", "toSide": "left" },
+    { "id": "scan-project", "from": "project", "to": "guard", "label": "扫描脚本", "variant": "security", "fromSide": "bottom", "toSide": "top" },
+    { "id": "guard-to-smoke", "from": "guard", "to": "smoke", "label": "未拦截", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "smoke-fix", "from": "smoke", "to": "debugger", "label": "失败则修", "variant": "dashed", "fromSide": "left", "toSide": "right" },
+    { "id": "fix-write", "from": "debugger", "to": "project", "label": "回写脚本", "variant": "dashed", "fromSide": "top", "toSide": "bottom" },
+    { "id": "smoke-preview", "from": "smoke", "to": "preview", "label": "跑通后", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "两条入口，同一条流水线",
+      "items": [
+        "浏览器走 /api/v1/generate_stream，命令行走 workflow.run",
+        "批处理和 SSE 共用 _execute 的九个阶段",
+        "数据库已初始化时，API 才把生成历史写入 MySQL"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "主图只负责把需求变成任务",
+      "items": [
+        "未命中配方时：需求解析 → 游戏设计 → 任务规划",
+        "编排器每次只派一个依赖已满足的任务",
+        "代码任务在流水线内做审查、测试和一次修复"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "落盘发生在图结束之后",
+      "items": [
+        "配方命中会跳过主图和闸门冒烟，只补落盘",
+        "场景 auto_build 关闭时，由工程落盘根据描述写 main.tscn",
+        "界面与音频有需求时直接写入同一项目目录"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "闸门、冒烟和修复",
+      "items": [
+        "gd-guard 判定 block 时不把沙箱合并回主线",
+        "冒烟失败把错误交给修复代理，再把脚本写回工程",
+        "playtest 默认关闭；沙箱和增量生成也默认关闭"
+      ]
+    }
+  ]
+}

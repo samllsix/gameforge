@@ -38,7 +38,6 @@ def _infer_action_type(observation: Observation, response_text: str) -> ActionTy
         "planner": ActionType.PLAN_TASK,
         "game_designer": ActionType.DESIGN_GAME,
         "scene_generator": ActionType.GENERATE_SCENE,
-        "requirement_analyzer": ActionType.CHAT,
     }
     agent_type = observation.agent_type.lower()
     if agent_type in agent_map:

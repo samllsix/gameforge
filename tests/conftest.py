@@ -21,6 +21,8 @@ os.environ.setdefault("GAMEFORGE_NO_GODOT_AUTODISCOVER", "1")
 # 无法导入（test_llm_health_endpoint / test_gd_guard 等会因此全红）。
 # 测试统一走 loopback 白名单；无需鉴权的断言改在各用例内自行覆盖环境变量。
 os.environ.setdefault("GAMEFORGE_ALLOW_INSECURE_LOCALHOST", "true")
+# 单测默认不继承开发机的 LLM stub；需要离线路径的用例自行 setenv=1
+os.environ["GAMEFORGE_LLM_STUB"] = "0"
 
 # 确保项目根目录在 sys.path 中
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -64,7 +66,6 @@ def sample_config():
             "orchestrator": {},
             "code_generator": {"supported_engines": ["godot"]},
             "scene_generator": {},
-            "requirement_analyzer": {},
         },
     }
 

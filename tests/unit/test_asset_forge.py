@@ -64,6 +64,7 @@ def test_providers_available_accepts_dashscope(monkeypatch):
     monkeypatch.delenv("STEP_API_KEY", raising=False)
     monkeypatch.delenv("SENSENOVA_API_KEY", raising=False)
     monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test")
+    monkeypatch.setenv("IMAGE_PREFER_PROVIDER", "dashscope")
     assert asset_forge._providers_available() is True
 
 

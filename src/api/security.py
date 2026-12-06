@@ -199,7 +199,18 @@ class SecurityHeadersMiddleware:
         b"font-src 'self' data: https://fonts.gstatic.com; "
         b"img-src 'self' data: blob:; "
         b"connect-src 'self' blob:; "
+        b"frame-src 'self'; "
         b"frame-ancestors 'none'"
+    )
+    # HTML 试玩页（/demo）：允许被同源驾驶舱 iframe 嵌入
+    CSP_DEMO = (
+        b"default-src 'self'; "
+        b"script-src 'self' 'unsafe-inline'; "
+        b"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        b"font-src 'self' data: https://fonts.gstatic.com; "
+        b"img-src 'self' data: blob:; "
+        b"connect-src 'self' blob:; "
+        b"frame-ancestors 'self'"
     )
     # Godot Web 导出页（/play/*）：必须允许 WebAssembly 编译，否则浏览器直接
     # 拒绝 wasm 实例化、页面永远卡在 Godot 启动屏（2026-09-28 CDP 实测定案：
@@ -225,14 +236,19 @@ class SecurityHeadersMiddleware:
             return
 
         # /play/* 是 Godot Web 导出页（wasm 引擎），需专用 CSP
-        is_play = str(scope.get("path", "")).startswith("/play/")
+        path = str(scope.get("path", ""))
+        is_play = path.startswith("/play/")
+        is_demo = path == "/demo"
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
-                # 添加安全头
+                # 添加安全头；/demo 允许同源 iframe 嵌入
                 for key, value in self.HEADERS:
-                    headers.append((key, value))
+                    if is_demo and key == b"x-frame-options":
+                        headers.append((key, b"SAMEORIGIN"))
+                    else:
+                        headers.append((key, value))
                 # HTML 文档放宽 CSP（UI 内联脚本/预览 blob 帧），其余响应保持严格；
                 # /play/* 用放开 wasm 编译的专用 CSP
                 content_type = next(
@@ -240,6 +256,8 @@ class SecurityHeadersMiddleware:
                 )
                 if is_play:
                     csp = self.CSP_PLAY
+                elif is_demo:
+                    csp = self.CSP_DEMO
                 elif b"text/html" in content_type:
                     csp = self.CSP_HTML
                 else:

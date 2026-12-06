@@ -19,19 +19,18 @@ logger = structlog.get_logger()
 
 # 素材槽位 → 母题回退模板（{m1}/{m2} 取主题包母题词，{mood} 取主题名）
 _FALLBACK_TEMPLATES: Dict[str, str] = {
-    "background": "wide parallax pixel art {m1} landscape with {m2}, no characters, no text",
-    "player": "single {m1} themed hero character game sprite, full body, front view, centered in frame",
-    "enemy": "single {m1} themed enemy creature game sprite, mischievous look, centered in frame",
-    "pickup": "single collectible {m2} themed item game sprite, slightly glowing, centered",
-    "ground": "seamless tileable pixel art {m1} ground texture, top-down, uniform lighting, no borders",
-    "platform": "seamless tileable pixel art {m2} platform texture, uniform lighting, no borders",
-    "decoration": "single {m2} themed scenery prop game sprite, centered in frame",
-    "npc": "single {m1} themed villager NPC game sprite, full body, centered in frame",
-    "icon": "square game app icon, {m1} themed emblem, bold silhouette, centered, no text",
-    # 阶段 B：角色部件槽，给骨架拼合用，不进场景实体
-    "part_head": "isolated {m1} character head only, side view, game sprite part, centered, plain background",
-    "part_torso": "isolated {m1} character torso and arms only, no head, no legs, side view, centered, plain background",
-    "part_weapon": "single {m1} themed handheld tool, side view, game sprite part, centered, plain background",
+    "background": "16:9 ruined {m1} dungeon corridor with {m2}, three depth layers, dark silhouette foreground, no characters, no text",
+    "player": "hunched {m1} themed hero, torn cloak and riveted iron, full body 3/4 side view crouching combat, isolated on solid pure black background",
+    "enemy": "single {m1} themed enemy creature, full body tense combat pose, 3/4 side view, isolated on solid pure black background",
+    "pickup": "single collectible {m2} object, 1:1 centered 60-70% of frame, inner glow, isolated on solid pure black background",
+    "ground": "side-view weathered {m1} ground tile, cracked mossy stone, readable footing edge",
+    "platform": "side-view floating {m2} platform tile, rusted or weathered, readable silhouette",
+    "decoration": "single {m2} dungeon prop, centered, torn or rusted details, isolated on solid pure black background",
+    "npc": "single {m1} themed NPC, full body 3/4 side view idle, isolated on solid pure black background",
+    "icon": "1:1 {m1} themed item icon, single object centered 60-70% of frame, isolated on solid pure black background, no text",
+    "part_head": "isolated {m1} character head only, 3/4 side view, isolated on solid pure black background",
+    "part_torso": "isolated {m1} character torso and arms only, no head, no legs, 3/4 side view, isolated on solid pure black background",
+    "part_weapon": "single {m1} rusted or cursed handheld weapon, 30-45 degree view, centered, isolated on solid pure black background",
 }
 
 _REQUIRED_SLOTS = set(_FALLBACK_TEMPLATES.keys())
@@ -207,16 +206,17 @@ def plan_art(scene_ir: Any, requirements: Optional[str] = None) -> Dict[str, str
     P2：槽位提示词允许包含简要画法描述（材质/光照/描边/剪影，
     并要求全槽位统一光位与描边），不再限制 "no style keywords"——
     "怎么画"此前被整体丢给全局风格串，是美术控制力缺失的主因；
-    全局像素风底座仍由生图漏斗统一追加（apply_art_style）。
+    全局 Dead Cells 美术协议仍由生图漏斗统一追加（apply_art_style）。
     """
     fallback = _fallback_plan(scene_ir, requirements)
     if os.getenv("GAMEFORGE_SMART_PROMPTS", "1").strip().lower() in {"0", "false", "no"}:
         return fallback
 
     pack = _resolve_pack(scene_ir, requirements)
-    motifs = pack["motifs"] if pack else "cozy village"
+    motifs = pack["motifs"] if pack else "ruined dungeon"
     genre = getattr(scene_ir, "genre", "platformer")
     try:
+        from src.image.style import load_art_bible
         from src.utils.llm_client import get_llm_client
 
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
@@ -229,18 +229,23 @@ def plan_art(scene_ir: Any, requirements: Optional[str] = None) -> Dict[str, str
                 llm_config = yaml.safe_load(f) or {}
         client = get_llm_client(llm_config)
         reply = client.chat_sync(
-            messages=[{"role": "user", "content": (
-                f'You are the art director of a {genre} pixel-art game themed "{motifs}". '
-                f"Write one short English image prompt (max 20 words, no quotes) for each "
-                f"asset slot. Describe WHAT the asset is, plus brief HOW it is drawn: "
-                f"consistent soft lighting from one direction, clean dark outline, "
-                f"readable silhouette, matching material feel across all slots. "
-                f'Reply with STRICT JSON only: '
-                f'{{"background":"...","player":"...","enemy":"...","pickup":"...",'
-                f'"ground":"...","platform":"...","decoration":"...","npc":"...","icon":"...",'
-                f'"part_head":"...","part_torso":"...","part_weapon":"..."}}'
-            )}],
-            max_tokens=2000,
+            messages=[
+                {"role": "system", "content": load_art_bible()},
+                {"role": "user", "content": (
+                    f'Art-direct a {genre} game themed "{motifs}" under the Dead Cells bible. '
+                    f"Write one English image prompt for each asset slot (max 45 words, no quotes). "
+                    f"Word order MUST be: subject and gear, pose and camera, materials and rim-light contrast, "
+                    f"pixel-edge style, pure black background, negatives. "
+                    f"Characters: hunched or combat crouch, full body 3/4 side view, warm orange rim light, "
+                    f"readable silhouette, bold outline. "
+                    f"Props/icons: 1:1 centered 60-70%. Background: 16:9 three depth layers. "
+                    f"Reply with STRICT JSON only: "
+                    f'{{"background":"...","player":"...","enemy":"...","pickup":"...",'
+                    f'"ground":"...","platform":"...","decoration":"...","npc":"...","icon":"...",'
+                    f'"part_head":"...","part_torso":"...","part_weapon":"..."}}'
+                )},
+            ],
+            max_tokens=4000,
             temperature=0.4,
         )
         import json
@@ -254,7 +259,7 @@ def plan_art(scene_ir: Any, requirements: Optional[str] = None) -> Dict[str, str
         plan = json.loads(text)
         if isinstance(plan, dict):
             clean = {k: str(v).strip() for k, v in plan.items()
-                     if k in _REQUIRED_SLOTS and v and len(str(v)) < 300}
+                     if k in _REQUIRED_SLOTS and v and len(str(v)) < 900}
             # 缺槽回落
             for slot in _REQUIRED_SLOTS:
                 clean.setdefault(slot, fallback[slot])
@@ -263,3 +268,360 @@ def plan_art(scene_ir: Any, requirements: Optional[str] = None) -> Dict[str, str
     except Exception as e:  # noqa: BLE001
         logger.warning("art_director.llm_plan_failed", error=str(e))
     return fallback
+
+
+_STAGE_ART_PROMPT_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+    "config",
+    "prompts",
+    "auto_synth_art_stages.txt",
+)
+
+
+def _load_stage_art_prompt() -> str:
+    try:
+        with open(_STAGE_ART_PROMPT_PATH, "r", encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def _build_protocol_zh(
+    asset_type: str,
+    subject: str,
+    composition: str,
+    material_light: str,
+    palette: str,
+    prompt_en: str,
+) -> str:
+    return (
+        f"【资产类型】：{asset_type}\n"
+        f"【主体与细节】：{subject}\n"
+        f"【视角与构图】：{composition}\n"
+        f"【光影与材质】：{material_light}\n"
+        f"【核心配色】：{palette}\n"
+        f"【负向排除】：写实照片、平滑3D渲染、矢量扁平风、Q版大头、裁切手脚、杂乱背景、UI文字水印、模糊\n"
+        f"【最终可用 Prompt（英文）】：{prompt_en}"
+    )
+
+
+def _fallback_auto_synth_art(spec: Any) -> Dict[str, Dict[str, Any]]:
+    """根据 AutoSynthGameSpec 确定性产出全部槽位的 7 段协议、英文 Prompt 与 sprite_recipe。"""
+    from src.image.style import apply_art_style
+
+    bundle: Dict[str, Dict[str, Any]] = {}
+    palette_base = getattr(spec, "palette_base", "default") or "default"
+
+    # 1. 每个合成阶段的主角形态
+    for stage in getattr(spec, "stages", []) or []:
+        slot = f"hero_{stage.id}"
+        recipe = stage.sprite_recipe.model_dump() if hasattr(stage.sprite_recipe, "model_dump") else dict(stage.sprite_recipe)
+        recipe["stage_tier"] = int(getattr(stage, "tier", 1))
+        raw_prompt = (stage.art_prompt or "").strip() or (
+            f"tier {stage.tier} {stage.name_zh} fighter ({recipe.get('silhouette', 'prisoner')}) "
+            f"wielding {recipe.get('weapon', 'sword')}, dynamic crouching combat stance, "
+            f"3/4 side view full body, sharp {recipe.get('rim_hex', '#ff8c2b')} rim light "
+            f"against dark purple-gray shadows, isolated on solid pure black background"
+        )
+        prompt_en = apply_art_style(raw_prompt, genre="platformer", palette_base=palette_base, slot="player")
+        bundle[slot] = {
+            "slot_kind": "hero_stage",
+            "stage_id": stage.id,
+            "tier": int(stage.tier),
+            "protocol_zh": _build_protocol_zh(
+                asset_type=f"2D 横版动作角色精灵（阶段 {stage.tier} · {stage.name_zh}，3:4 竖版）",
+                subject=f"{stage.name_zh}，剪影 {recipe.get('silhouette')}，武器 {recipe.get('weapon')}，攻击方式 {stage.attack_mode}",
+                composition="2D 横版 3/4 侧视全身入画，微蹲战斗姿态，孤立于纯黑背景并留安全边距",
+                material_light=f"现代伪像素厚涂，像素阶梯边缘清晰，{recipe.get('rim_hex')} 强烈边缘光 + {recipe.get('aura')} 能量氛围",
+                palette=f"纯黑底、阴影 {recipe.get('shadow_hex')}、主色 {recipe.get('primary_hex')}、高光撞色 {recipe.get('rim_hex')} / {recipe.get('accent_hex')}",
+                prompt_en=prompt_en,
+            ),
+            "prompt_en": prompt_en,
+            "sprite_recipe": recipe,
+        }
+
+    # 2. 材料图标槽位
+    for mat in getattr(spec, "materials", []) or []:
+        slot = f"material_{mat.id}"
+        raw_prompt = (
+            f"single alchemical synthesis material {mat.name_zh} ({mat.icon_shape}), "
+            f"{mat.description or 'cursed dungeon relic with inner glow'}, "
+            f"30-45 degree view centered 65% of frame, glowing {mat.color_hex} core and {mat.accent_hex} specular edge, "
+            f"isolated on solid pure black background"
+        )
+        prompt_en = apply_art_style(raw_prompt, genre="platformer", palette_base=palette_base, slot="pickup")
+        bundle[slot] = {
+            "slot_kind": "material",
+            "material_id": mat.id,
+            "protocol_zh": _build_protocol_zh(
+                asset_type=f"1:1 合成材料图标（{mat.name_zh}）",
+                subject=f"{mat.name_zh}（形态 {mat.icon_shape}）：{mat.description}",
+                composition="1:1 单体居中占画面 60%～70%，30°～45° 斜角，纯黑孤立背景",
+                material_light=f"伪像素厚涂质感，内部 {mat.color_hex} 自发光与 {mat.accent_hex} 锐利块状高光",
+                palette=f"纯黑底、主色 {mat.color_hex}、高光 {mat.accent_hex}",
+                prompt_en=prompt_en,
+            ),
+            "prompt_en": prompt_en,
+            "sprite_recipe": {
+                "silhouette": "material",
+                "icon_shape": mat.icon_shape,
+                "primary_hex": mat.color_hex,
+                "secondary_hex": "#2a2038",
+                "shadow_hex": "#120d1c",
+                "rim_hex": mat.accent_hex,
+                "accent_hex": mat.color_hex,
+                "weapon": "none",
+                "aura": "glow",
+                "stage_tier": 1,
+            },
+        }
+
+    # 3. 敌人槽位
+    for enemy in getattr(spec, "enemies", []) or []:
+        slot = f"enemy_{enemy.id}"
+        recipe = enemy.sprite_recipe.model_dump() if hasattr(enemy.sprite_recipe, "model_dump") else dict(enemy.sprite_recipe)
+        raw_prompt = (enemy.art_prompt or "").strip() or (
+            f"dungeon enemy {enemy.name_zh} ({recipe.get('silhouette', 'beast')}), "
+            f"aggressive prowling 3/4 side view full body, sharp {recipe.get('rim_hex', '#ff5a36')} rim light, "
+            f"isolated on solid pure black background"
+        )
+        prompt_en = apply_art_style(raw_prompt, genre="platformer", palette_base=palette_base, slot="enemy")
+        bundle[slot] = {
+            "slot_kind": "enemy",
+            "enemy_id": enemy.id,
+            "protocol_zh": _build_protocol_zh(
+                asset_type=f"2D 横版动作怪物精灵（{enemy.name_zh}）",
+                subject=f"{enemy.name_zh}，剪影 {recipe.get('silhouette')}，掉落材料 {enemy.drop_material}",
+                composition="2D 横版 3/4 侧视全身入画，攻击前扑姿态，纯黑孤立背景",
+                material_light=f"伪像素厚涂，硬朗明暗交界与 {recipe.get('rim_hex')} 边缘光",
+                palette=f"纯黑底、主色 {recipe.get('primary_hex')}、边缘光 {recipe.get('rim_hex')}",
+                prompt_en=prompt_en,
+            ),
+            "prompt_en": prompt_en,
+            "sprite_recipe": recipe,
+        }
+
+    # 4. 合成特效 / 背景 / 地面
+    fx_prompt = apply_art_style(
+        "radiant alchemical synthesis burst ring, glowing cyan toxic-green and warm flame-orange energy shards, "
+        "centered 1:1 VFX sprite, isolated on solid pure black background",
+        genre="platformer",
+        palette_base=palette_base,
+        slot="icon",
+    )
+    bundle["fx_synth"] = {
+        "slot_kind": "fx",
+        "protocol_zh": _build_protocol_zh(
+            asset_type="1:1 合成变身特效精灵",
+            subject="炼金合成光环与飞溅能量微粒",
+            composition="1:1 居中爆发环，纯黑孤立背景",
+            material_light="高饱和荧光青、毒液绿与暖橙撞色发光块面",
+            palette="纯黑底、#46f0ff、#39ff14、#ff8c2b",
+            prompt_en=fx_prompt,
+        ),
+        "prompt_en": fx_prompt,
+        "sprite_recipe": {
+            "silhouette": "fx_synth",
+            "primary_hex": "#46f0ff",
+            "secondary_hex": "#39ff14",
+            "shadow_hex": "#130c22",
+            "rim_hex": "#ff8c2b",
+            "accent_hex": "#ffffff",
+            "weapon": "none",
+            "aura": "dual",
+            "stage_tier": 3,
+        },
+    }
+
+    bg_prompt = apply_art_style(
+        f"16:9 ruined gothic {getattr(spec, 'theme', 'dungeon')} arena slice, three depth layers, "
+        "dark hanging chains foreground silhouette, cracked mossy stone pillars midground, "
+        "foggy gothic arches with cold cyan and warm torchlight volumetric rays in background, no characters",
+        genre="platformer",
+        palette_base=palette_base,
+        slot="background",
+    )
+    bundle["background"] = {
+        "slot_kind": "background",
+        "protocol_zh": _build_protocol_zh(
+            asset_type="16:9 2D 横版竞技场背景切片",
+            subject=f"哥特地牢战场（主题 {getattr(spec, 'theme', 'dungeon')}），含前中远三层景深",
+            composition="16:9 严格 2D 平视，前景铁链剪影 + 中景石柱平台 + 远景拱门体积光",
+            material_light="潮湿裂纹石砖与冷青/火橙体积光束，暗部压入深紫炭黑",
+            palette="深紫炭黑、暗石灰、冷青光束、暖橙火光",
+            prompt_en=bg_prompt,
+        ),
+        "prompt_en": bg_prompt,
+        "sprite_recipe": {
+            "silhouette": "background",
+            "primary_hex": "#1d162c",
+            "secondary_hex": "#2e2442",
+            "shadow_hex": "#0c0814",
+            "rim_hex": "#46f0ff",
+            "accent_hex": "#ff8c2b",
+            "weapon": "none",
+            "aura": "none",
+            "stage_tier": 1,
+        },
+    }
+
+    ground_prompt = apply_art_style(
+        "side-view weathered cracked mossy dungeon stone floor tile, damp sheen, sharp top footing edge",
+        genre="platformer",
+        palette_base=palette_base,
+        slot="ground",
+    )
+    bundle["ground"] = {
+        "slot_kind": "ground",
+        "protocol_zh": _build_protocol_zh(
+            asset_type="横版地牢地面切片",
+            subject="风化裂纹青苔石砖地面，顶部受光边缘清晰",
+            composition="横版平视可无缝衔接的石砖台面",
+            material_light="伪像素石材颗粒与潮湿反光，顶部冷青微光",
+            palette="暗石灰、深紫缝隙、幽绿苔藓、冷青边缘",
+            prompt_en=ground_prompt,
+        ),
+        "prompt_en": ground_prompt,
+        "sprite_recipe": {
+            "silhouette": "ground",
+            "primary_hex": "#332c44",
+            "secondary_hex": "#203b31",
+            "shadow_hex": "#120e1c",
+            "rim_hex": "#62e2ff",
+            "accent_hex": "#46b868",
+            "weapon": "none",
+            "aura": "none",
+            "stage_tier": 1,
+        },
+    }
+
+    return bundle
+
+
+def plan_auto_synth_art(
+    spec: Any,
+    llm_config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """为 AutoSynthGameSpec 规划全部阶段/材料/敌人的 Dead Cells 美术方案。
+
+    输出结构：{slot_id: {"protocol_zh", "prompt_en", "sprite_recipe", ...}}。
+    DeepSeek 可用时用圣经 + 阶段分化协议润色；不可用或 stub 时回落确定性方案。
+    """
+    fallback = _fallback_auto_synth_art(spec)
+    if os.getenv("GAMEFORGE_SMART_PROMPTS", "1").strip().lower() in {"0", "false", "no"}:
+        return fallback
+
+    try:
+        import json
+        import yaml
+        from src.image.style import apply_art_style, load_art_bible
+        from src.utils.llm_client import get_llm_client, llm_stub_enabled
+
+        cfg = llm_config
+        if cfg is None:
+            repo_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+            cfg_path = os.path.join(repo_root, "config", "config.yaml")
+            if os.path.isfile(cfg_path):
+                with open(cfg_path, "r", encoding="utf-8") as handle:
+                    cfg = yaml.safe_load(handle) or {}
+            else:
+                cfg = {}
+
+        if llm_stub_enabled(cfg):
+            return fallback
+
+        stage_briefs = [
+            {
+                "slot": f"hero_{s.id}",
+                "tier": s.tier,
+                "name_zh": s.name_zh,
+                "attack_mode": s.attack_mode,
+                "recipe": s.sprite_recipe.model_dump() if hasattr(s.sprite_recipe, "model_dump") else dict(s.sprite_recipe),
+            }
+            for s in (getattr(spec, "stages", []) or [])
+        ]
+        mat_briefs = [
+            {
+                "slot": f"material_{m.id}",
+                "name_zh": m.name_zh,
+                "color_hex": m.color_hex,
+                "icon_shape": m.icon_shape,
+                "description": m.description,
+            }
+            for m in (getattr(spec, "materials", []) or [])
+        ]
+        enemy_briefs = [
+            {
+                "slot": f"enemy_{e.id}",
+                "name_zh": e.name_zh,
+                "drop_material": e.drop_material,
+            }
+            for e in (getattr(spec, "enemies", []) or [])
+        ]
+        fusion_briefs = [
+            {"from": r.from_stage, "materials": r.materials, "to": r.to_stage}
+            for r in (getattr(spec, "fusion_tree", []) or [])
+        ]
+
+        system_msg = load_art_bible() + "\n\n" + _load_stage_art_prompt()
+        user_msg = (
+            f"请为游戏《{getattr(spec, 'title', '地牢守卫')}》（主题：{getattr(spec, 'theme', 'dungeon')}）"
+            f"生成全部阶段形态、材料与怪物的美术协议与 sprite_recipe JSON。\n"
+            f"阶段列表：{json.dumps(stage_briefs, ensure_ascii=False)}\n"
+            f"材料列表：{json.dumps(mat_briefs, ensure_ascii=False)}\n"
+            f"合成树：{json.dumps(fusion_briefs, ensure_ascii=False)}\n"
+            f"怪物列表：{json.dumps(enemy_briefs, ensure_ascii=False)}\n"
+            f"务必确保不同材料分支（如毒液/锈铁/骸骨）对应的阶段形态在装备轮廓、配色、边缘光上肉眼可区分。"
+            f"仅返回严格 JSON。"
+        )
+        client = get_llm_client(cfg)
+        reply = client.chat_sync(
+            messages=[
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": user_msg},
+            ],
+            max_tokens=4000,
+            temperature=0.4,
+        )
+        text = (reply or "").strip()
+        if text.startswith("```"):
+            text = text.strip("`")
+            if text.lower().startswith("json"):
+                text = text[4:]
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start : end + 1]
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            palette_base = getattr(spec, "palette_base", "default") or "default"
+            for slot, base_entry in fallback.items():
+                cand = parsed.get(slot)
+                if not isinstance(cand, dict):
+                    continue
+                if isinstance(cand.get("protocol_zh"), str) and cand["protocol_zh"].strip():
+                    base_entry["protocol_zh"] = cand["protocol_zh"].strip()
+                if isinstance(cand.get("prompt_en"), str) and cand["prompt_en"].strip():
+                    style_slot = (
+                        "player" if slot.startswith("hero_")
+                        else "enemy" if slot.startswith("enemy_")
+                        else "pickup" if slot.startswith("material_")
+                        else slot
+                    )
+                    base_entry["prompt_en"] = apply_art_style(
+                        cand["prompt_en"].strip(),
+                        genre="platformer",
+                        palette_base=palette_base,
+                        slot=style_slot,
+                    )
+                if isinstance(cand.get("sprite_recipe"), dict):
+                    merged_recipe = dict(base_entry["sprite_recipe"])
+                    for k, v in cand["sprite_recipe"].items():
+                        if v is not None and v != "":
+                            merged_recipe[k] = v
+                    base_entry["sprite_recipe"] = merged_recipe
+            logger.info("art_director.auto_synth_plan", slots=len(fallback))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("art_director.auto_synth_plan_failed", error=str(exc))
+    return fallback
+

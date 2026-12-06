@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "e4509834-2df8-421d-8093-899ba701b516",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "D:\\game_project\\.archify\\architecture-gameforge-overview-20261005-214300\\candidate.json",
+  "output": "D:\\game_project\\.archify\\architecture-gameforge-overview-20261005-214300\\gameforge-overview.html",
+  "specification": {
+    "sha256": "b737b50750d1298fc6003fa56a03eedb875a0c6e6ba25e9b654655934715eabd",
+    "bytes": 14410
+  },
+  "artifact": {
+    "sha256": "d5a69ba20b0ad725ee08775a792d84a602b39aa20721ef9bd9997dc51606c9c8",
+    "bytes": 797721
+  }
+}

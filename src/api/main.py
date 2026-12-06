@@ -298,7 +298,7 @@ def _digital_life_html_path() -> str:
 @app.get("/dashboard")
 @app.get("/digital")
 async def serve_dashboard():
-    """数字生命驾驶舱 SPA（接 SSE + /api/v1/preview/*）"""
+    """数字生命驾驶舱 SPA（接 SSE + HTML 演示 /demo）。"""
     return FileResponse(
         _digital_life_html_path(),
         headers={"Cache-Control": "no-cache, must-revalidate"},
@@ -747,21 +747,13 @@ async def wait_for_task(
 async def list_agents():
     """列出所有可用的Agent"""
     agents = [
-        {"name": "orchestrator", "description": "编排Agent - 任务调度和流程控制"},
-        {"name": "planner", "description": "规划Agent - 解析需求并生成任务计划"},
-        {
-            "name": "game_designer",
-            "description": "游戏设计Agent - 生成 Game Design Model",
-        },
-        {
-            "name": "code_generator",
-            "description": "代码生成Agent - 生成并审查/修复/测试代码",
-        },
-        {"name": "scene_generator", "description": "场景生成Agent - 生成 Godot 场景"},
-        {
-            "name": "requirement_analyzer",
-            "description": "需求解析Agent - 标准化用户需求",
-        },
+        {"name": "game_designer", "description": "游戏设计 - 从需求生成 Game Design Model"},
+        {"name": "planner", "description": "规划 - 把设计模型拆成任务"},
+        {"name": "code_generator", "description": "代码生成 - 写出 GDScript"},
+        {"name": "scene_generator", "description": "场景生成 - 写出 Godot 场景"},
+        {"name": "debugger", "description": "修复 - 根据错误重写脚本"},
+        {"name": "ui_generator", "description": "界面生成 - 按设计模型写 UI"},
+        {"name": "audio_generator", "description": "音频生成 - 按设计模型写音频"},
     ]
     return AgentListResponse(agents=agents)
 
@@ -1441,6 +1433,51 @@ async def create_play_build(project_id: str):
 @app.get("/api/v1/projects/{project_id}/play/build")
 async def get_play_build(project_id: str):
     return await get_current_web_build(project_id)
+
+
+def _load_demo_scene(project_path: str) -> Optional[Dict[str, Any]]:
+    """读取 HTML 演示场景：优先 scene_description.json，其次从 .scene_ir.json 转换。"""
+    path = os.path.join(project_path, "scenes", "scene_description.json")
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("game_objects"), list):
+            return data
+    ir_path = os.path.join(project_path, ".scene_ir.json")
+    if not os.path.isfile(ir_path):
+        return None
+    try:
+        from src.agents.scene_ir import SceneIR
+        from src.agents.scene_ir_to_desc import ir_to_scene_description
+
+        with open(ir_path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+        payload = raw.get("scene_ir") if isinstance(raw, dict) else None
+        if not isinstance(payload, dict):
+            return None
+        desc = ir_to_scene_description(SceneIR.model_validate(payload))
+        if isinstance(desc, dict) and isinstance(desc.get("game_objects"), list):
+            return desc
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return None
+    return None
+
+
+@app.get("/api/v1/projects/{project_id}/demo-scene")
+async def get_demo_scene(project_id: str):
+    """HTML 演示用的场景描述（不启动 Godot）。"""
+    project_path = _resolve_preview_project(project_id)
+    scene = _load_demo_scene(project_path)
+    if scene is None:
+        raise HTTPException(status_code=404, detail="没有可用的 HTML 演示场景")
+    return {
+        "ok": True,
+        "scene": scene,
+        "play_url": f"/demo?embed=1&project_id={project_id}",
+    }
 
 
 @app.get("/api/v1/projects/{project_id}/builds/web/{build_id}")

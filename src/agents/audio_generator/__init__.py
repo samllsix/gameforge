@@ -280,6 +280,11 @@ class AudioGeneratorAgent(BaseAgent):
 
         logger.info(f"生成音频: {requirement['name']} ({audio_type})")
 
+        from src.utils.llm_client import llm_stub_enabled
+
+        if audio_type == AudioType.DIALOGUE and llm_stub_enabled(self.config):
+            raise RuntimeError("LLM stub 模式：跳过云端 TTS")
+
         # 创建模型：合并全局 audio 配置（providers.stepfun 等）
         audio_section = self.config.get("audio", {}) or {}
         model_config: Dict[str, Any] = dict(self.config.get("audio_model_config", {}) or {})

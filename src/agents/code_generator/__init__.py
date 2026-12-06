@@ -2,23 +2,15 @@
 
 负责根据任务描述生成游戏代码。
 
-M2-03（期二·项3）：review / refactor / test / final_check / fix 五个角色
-已接生为独立 Agent（code_reviewer / refactor / test_generator /
-main_reviewer / debugger），本类只保留"生成"主职责；run_pipeline 的
-各 Phase 通过 self.*_agent 委托给对应专家，反馈统一走
-DebuggerAgent.submit_feedback（M2-04）。
+审查、重构、测试桩和主审查已从流水线去掉。校验失败时仍把警告交给 DebuggerAgent。
 """
 
 import re
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional
 from src.agents.base import BaseAgent
-from src.agents.code_reviewer import CodeReviewerAgent
 from src.agents.debugger import DebuggerAgent
-from src.agents.main_reviewer import MainReviewerAgent
-from src.agents.refactor import RefactorAgent
 from src.agents.response_parser import extract_metadata, infer_file_path, parse_code_response
-from src.agents.test_generator import TestGeneratorAgent
 from src.core.state.game_state import TaskStatus, GameDevState, AgentType, TaskType
 from src.utils.llm_client import get_llm_client
 
@@ -124,11 +116,6 @@ class CodeGeneratorAgent(BaseAgent):
         super().__init__(AgentType.CODE_GENERATOR, config)
         self.llm = get_llm_client(config, provider=self.provider, model=self.model)
         self.supported_engines = self.agent_config.get("supported_engines", ["godot"])
-        # M2-03：五个审核/修复角色独立成 Agent（可注入替身便于测试）
-        self.reviewer = CodeReviewerAgent(config)
-        self.refactor_agent = RefactorAgent(config)
-        self.test_generator = TestGeneratorAgent(config)
-        self.main_reviewer = MainReviewerAgent(config)
         self.debugger = DebuggerAgent(config)
 
     async def execute(self, state: GameDevState, **kwargs) -> Dict[str, Any]:
@@ -757,16 +744,7 @@ func _process(delta: float) -> void:
     # ========== Pipeline：将 review/refactor/test/debug/final_check 归并为内部 Phase ==========
 
     async def run_pipeline(self, state: GameDevState) -> Dict[str, Any]:
-        """执行完整代码生成 Pipeline。
-
-        Phase:
-        1. generate — 生成代码
-        2. review — 静态/LLM 审查
-        3. refactor — 轻量重构（仅 review 发现问题时）
-        4. test — 生成 GUT 测试桩
-        5. fix — 自动修复（仅出现错误时）
-        6. final_check — 最终门禁
-        """
+        """生成代码。校验报错时交给 Debugger 改一版，不再跑审查/重构/测试桩。"""
         task = self._get_current_task(state)
         if not task:
             return {"current_phase": "no_task"}
@@ -810,42 +788,16 @@ func _process(delta: float) -> void:
         except Exception:
             pass
 
-        # Phase 2: review（CodeReviewerAgent）
-        review_result = await self.reviewer.review(state, code_artifacts)
-        state["review_result"] = review_result
-
-        # Phase 3: refactor（RefactorAgent，仅 review 发现 blocking/high/medium 问题时）
-        if review_result.get("needs_refactor"):
-            refactored_artifacts = await self.refactor_agent.refactor(
-                state, code_artifacts, review_result
-            )
-            if refactored_artifacts:
-                code_artifacts = refactored_artifacts
-                new_code = {art["file_path"]: art["content"] for art in code_artifacts}
-                state["code_generated"] = {**state.get("code_generated", {}), **new_code}
-
-        # Phase 4: test（TestGeneratorAgent，按配置开关）
-        if self.test_generator.agent_config.get("test", {}).get("enabled", True):
-            test_artifacts = await self.test_generator.generate_tests(state, code_artifacts)
-            if test_artifacts:
-                code_artifacts = code_artifacts + test_artifacts
-                new_code = {art["file_path"]: art["content"] for art in code_artifacts}
-
-        # Phase 5: fix（DebuggerAgent 统一反馈接口，仅 review 失败或验证错误时）
         # Debugger 读的是 state["code_generated"]。本任务的新文件还在 new_code 里，
         # 先并进去，否则修的是上一轮的旧代码。
         state["code_generated"] = {**state.get("code_generated", {}), **new_code}
-        error_log = []
-        if not review_result.get("passed", True):
-            error_log.extend(review_result.get("blocking_issues", []))
-        error_log.extend(warnings)
 
         fix_delta: List[Dict[str, Any]] = []
         fix_attempts = state.get("fix_attempts", 0)
-        if error_log:
+        if warnings:
             prior_history = list(state.get("fix_history") or [])
             fix_result = await self.debugger.submit_feedback(
-                state, error_log, source="pipeline"
+                state, warnings, source="pipeline"
             )
             fixed_code = fix_result.get("code_generated") or {}
             for path, content in fixed_code.items():
@@ -866,18 +818,12 @@ func _process(delta: float) -> void:
             state["code_generated"] = {**state.get("code_generated", {}), **new_code}
             state["fix_attempts"] = fix_attempts
 
-        # Phase 6: final_check（MainReviewerAgent）
-        final_check = await self.main_reviewer.final_check(state, code_artifacts)
-        state["final_review_result"] = final_check
-
         result: Dict[str, Any] = {
             "code_generated": new_code,
             "code_artifacts": code_artifacts,
             "task_plan": task_plan,
             "current_phase": "code_generated",
             "warnings": warnings,
-            "review_result": review_result,
-            "final_review_result": final_check,
             "fix_attempts": fix_attempts,
         }
         if fix_delta:

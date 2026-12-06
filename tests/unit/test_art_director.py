@@ -30,7 +30,7 @@ def test_fallback_unknown_theme_generic(monkeypatch):
     ir = default_scene_ir(theme="sky_blue", genre="platformer")
     plan = plan_art(ir)
     assert len(plan) == 12
-    assert "hero character" in plan["player"]
+    assert "hero" in plan["player"]
 
 
 def test_llm_plan_used_when_valid(monkeypatch):
@@ -74,7 +74,10 @@ class _CapturingLLM:
         self.calls = []
 
     def chat_sync(self, messages, **kw):
-        self.calls.append({"content": messages[0]["content"], "kw": kw})
+        self.calls.append({
+            "content": "\n".join(m.get("content", "") for m in messages),
+            "kw": kw,
+        })
         import json
 
         return json.dumps({"background": "cyber skyline"})
@@ -92,6 +95,8 @@ def test_llm_prompt_allows_style_words_with_shared_design_language(monkeypatch):
     content = fake.calls[0]["content"]
     # 不再禁止风格词；改为要求统一画法
     assert "no style keywords" not in content
+    assert "Dead Cells" in content
+    assert "重生细胞" in content
     assert "lighting" in content
     assert "outline" in content
     assert "silhouette" in content

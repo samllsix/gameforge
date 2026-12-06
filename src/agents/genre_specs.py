@@ -626,6 +626,38 @@ GENRE_SPECS: Dict[str, GenreSpec] = {
             theme="bakery",
         ),
         GenreSpec(
+            id="auto_synth",
+            name_zh="自动阻击合成",
+            representative="重生细胞 × 合成进化 (Auto Synth Fighter)",
+            core_loop="主角自动寻敌阻击怪潮 → 怪物掉落多类材料 → 选不同材料合成不同进化形态 → 数值与外观双升级清波",
+            mechanics=[
+                "主角自动索敌与攻击（近战/远程/护盾）",
+                "波次刷怪与材料掉落收集",
+                "分阶段材料合成树（不同材料对应不同分支形态）",
+                "阶段进化即时切换外观贴图与战斗属性",
+            ],
+            extensions=[
+                "多阶融合形态与双色边缘光环",
+                "快捷键与点击合成 HUD",
+                "Boss 精英波次与稀有材料",
+            ],
+            entities=[
+                _e("Hero", "player", 1, "center"),
+                _e("Ground", "ground", 1, "bottom"),
+                _e("Enemy", "enemy", 4, "right"),
+                _e("Material", "pickup", 3, "center"),
+            ],
+            win_condition="击退全部怪潮波次",
+            lose_condition="主角生命值归零",
+            keywords=[
+                "自动阻击", "合成变身", "材料合成", "自动战斗",
+                "自我行动", "合成进化", "进化合成", "auto_synth", "地牢守卫",
+            ],
+            camera="2d_side_view",
+            hud_extras=["波次", "材料库存", "当前形态", "合成进化栏"],
+            theme="dungeon",
+        ),
+        GenreSpec(
             id="word_guess",
             name_zh="文字猜词",
             representative="Wordle",
